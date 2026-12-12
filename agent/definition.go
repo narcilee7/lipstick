@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lipstick-dev/lipstick/sandbox"
 )
 
 // Definition file names, in lookup order.
@@ -69,6 +71,10 @@ type Definition struct {
 	// Isolation trades the engine's ambient configuration against
 	// determinism. See IsolationAmbient / IsolationStrict.
 	Isolation string `yaml:"isolation,omitempty" json:"isolation,omitempty"`
+	// Sandbox is the session-level sandbox policy. Absent means "let the
+	// engine decide"; present means lipstick enforces it and refuses to run
+	// unenforced (architecture §9.2, ADR-0009).
+	Sandbox *sandbox.Policy `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 
 	// Dir is where the definition was loaded from. Not serialized: it is
 	// provenance, and it is what resources/ and the binder read.
@@ -149,6 +155,11 @@ func (d Definition) Validate() error {
 			return fmt.Errorf("agent: invalid env name %q", k)
 		}
 	}
+	if d.Sandbox != nil {
+		if err := d.Sandbox.Validate(); err != nil {
+			return fmt.Errorf("agent: sandbox: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -183,6 +194,11 @@ func (d Definition) Digest() string {
 	sort.Strings(keys)
 	for _, k := range keys {
 		fmt.Fprintf(h, "env:%s=%s\n", k, d.Env[k])
+	}
+	if d.Sandbox == nil {
+		fmt.Fprint(h, "sandbox:none\n")
+	} else if data, err := json.Marshal(d.Sandbox); err == nil {
+		fmt.Fprintf(h, "sandbox:%s\n", data)
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"os/exec"
 	"sort"
 
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -44,7 +45,20 @@ type RuntimeSpec struct {
 	// Model is the definition's preferred model for engines that take it at
 	// process start (--model). Per-session engines use SessionSpec.Model.
 	Model string
+	// Wrap, when set, prepares the harness process for sandboxed execution
+	// (sandbox.Backend). It is applied by drivers at spawn time, so a driver
+	// never needs to know which enforcement mechanism is in use.
+	//
+	// Enforcement is per runtime, not per session: engines that share one
+	// process across sessions (Pi, Codex) cannot vary it later. Per-session
+	// isolation for those engines belongs to the harness-internal sandbox
+	// translation, not to process wrapping.
+	Wrap ProcessWrapper
 }
+
+// ProcessWrapper rewrites a command so it runs inside an isolation mechanism.
+// The cleanup runs after the process exits.
+type ProcessWrapper func(cmd *exec.Cmd) (*exec.Cmd, func(), error)
 
 // SessionSpec is what the host asks a driver to open.
 //

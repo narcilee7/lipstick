@@ -126,3 +126,46 @@ func TestMissingDefinition(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSandboxPolicyIsParsedAndDigested(t *testing.T) {
+	dir := writeDef(t, `
+name: sandboxed
+harness: pi
+sandbox:
+  filesystem: workspace-write
+  network: allowlist
+  allowlist: ["localhost:8080"]
+  enforcement: host
+`)
+	def, err := agent.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Sandbox == nil {
+		t.Fatal("sandbox block was ignored")
+	}
+	if def.Sandbox.Filesystem != "workspace-write" || def.Sandbox.Network != "allowlist" {
+		t.Fatalf("sandbox = %+v", def.Sandbox)
+	}
+
+	other, err := agent.Load(writeDef(t, "name: sandboxed\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == other.Digest() {
+		t.Fatal("digest ignored the sandbox policy: two sessions with different isolation look identical")
+	}
+}
+
+func TestInvalidSandboxPolicyIsRejected(t *testing.T) {
+	dir := writeDef(t, `
+name: broken
+harness: pi
+sandbox:
+  filesystem: writable-ish
+  network: off
+`)
+	if _, err := agent.Load(dir); err == nil {
+		t.Fatal("unknown filesystem mode was accepted")
+	}
+}

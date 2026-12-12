@@ -68,6 +68,7 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 		Args: args,
 		Dir:  spec.WorkDir,
 		Env:  harness.EnvList(spec.Env),
+		Wrap: process.Wrapper(spec.Wrap),
 	})
 	if err != nil {
 		return nil, err

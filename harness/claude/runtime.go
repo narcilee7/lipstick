@@ -16,6 +16,7 @@ type runtime struct {
 	opts Options
 	cwd  string
 	env  map[string]string
+	wrap harness.ProcessWrapper
 
 	// spawnFn is replaceable in tests; production spawns the real CLI.
 	// It returns the process's stdin, stdout, and a wait function.
@@ -55,7 +56,13 @@ func (r *runtime) argv(extraArgs []string) []string {
 }
 
 func (r *runtime) spawnReal(extraArgs []string) (io.WriteCloser, io.Reader, func() error, error) {
-	proc, err := process.Start(process.Spec{Path: r.opts.Path, Args: r.argv(extraArgs), Dir: r.cwd, Env: harness.EnvList(r.env)})
+	proc, err := process.Start(process.Spec{
+		Path: r.opts.Path,
+		Args: r.argv(extraArgs),
+		Dir:  r.cwd,
+		Env:  harness.EnvList(r.env),
+		Wrap: process.Wrapper(r.wrap),
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}

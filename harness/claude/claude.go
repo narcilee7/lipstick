@@ -64,6 +64,7 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	}
 	rt := newRuntime(p.opts, spec.WorkDir)
 	rt.env = spec.Env
+	rt.wrap = spec.Wrap
 	if err := rt.spawn(); err != nil {
 		return nil, err
 	}

@@ -14,12 +14,21 @@ import (
 
 const stderrCaptureLimit = 64 * 1024
 
+// Wrapper prepares a command for sandboxed execution (see sandbox.Backend).
+// The returned cleanup runs after the process exits, whether it succeeded or
+// not; returning a nil cleanup is allowed.
+type Wrapper func(cmd *exec.Cmd) (*exec.Cmd, func(), error)
+
 type Spec struct {
 	Path string
 	Args []string
 	Dir  string
 	// Env replaces the environment when non-nil (nil inherits).
 	Env []string
+	// Wrap, when set, rewrites the command before it starts. It is how a
+	// harness process runs inside an OS sandbox without the driver knowing
+	// that a sandbox exists.
+	Wrap Wrapper
 }
 
 type Proc struct {
@@ -31,12 +40,32 @@ type Proc struct {
 	waitOnce sync.Once
 	waitErr  error
 	waitDone chan struct{}
+	cleanup  func()
 }
 
 func Start(spec Spec) (*Proc, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
+	if spec.Wrap != nil {
+		wrapped, cleanup, err := spec.Wrap(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if wrapped == nil {
+			return nil, errors.New("process: wrapper returned no command")
+		}
+		// The wrapper may build a new command from scratch; carry over the
+		// fields it is not expected to know about.
+		if wrapped.Dir == "" {
+			wrapped.Dir = cmd.Dir
+		}
+		if wrapped.Env == nil {
+			wrapped.Env = cmd.Env
+		}
+		cmd = wrapped
+		return startCmd(cmd, cleanup)
+	}
 	return StartCmd(cmd)
 }
 
@@ -44,7 +73,9 @@ func Start(spec Spec) (*Proc, error) {
 // a sandbox backend) under the same process-group supervision as Start.
 // cmd.Stdout must be nil: StartCmd owns the stdout pipe and exposes it via
 // Proc.Stdout.
-func StartCmd(cmd *exec.Cmd) (*Proc, error) {
+func StartCmd(cmd *exec.Cmd) (*Proc, error) { return startCmd(cmd, nil) }
+
+func startCmd(cmd *exec.Cmd, cleanup func()) (*Proc, error) {
 	applySysProcAttr(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -60,6 +91,7 @@ func StartCmd(cmd *exec.Cmd) (*Proc, error) {
 		stdin:    stdin,
 		stderr:   &captureBuffer{limit: stderrCaptureLimit},
 		waitDone: make(chan struct{}),
+		cleanup:  cleanup,
 	}
 	if cmd.Stderr == nil {
 		cmd.Stderr = p.stderr
@@ -68,11 +100,17 @@ func StartCmd(cmd *exec.Cmd) (*Proc, error) {
 	// consumer never races the wait loop.
 	p.stdout = stdout
 	if err := cmd.Start(); err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		return nil, err
 	}
 	go func() {
 		p.waitOnce.Do(func() {
 			p.waitErr = cmd.Wait()
+			if cleanup != nil {
+				cleanup()
+			}
 			close(p.waitDone)
 		})
 	}()

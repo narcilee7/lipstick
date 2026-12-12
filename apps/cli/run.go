@@ -90,6 +90,14 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 		return "", fmt.Errorf("create workspace: %w", werr)
 	}
 
+	// The sandbox wraps the harness process, so it must be resolved before
+	// anything is spawned and refused loudly when unavailable.
+	wrap, closeSandbox, err := resolveSandbox(ctx, def, workspace, r.Err)
+	if err != nil {
+		return "", err
+	}
+	defer closeSandbox()
+
 	// The tool plane's socket is part of the projection: the harness config
 	// has to name the exact socket the ingress will bind. It lives in the
 	// temp directory, not the state directory, because Unix socket paths are
@@ -174,6 +182,7 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	// session, so they cannot vary per session.
 	store.Args = plan.Args
 	store.Model = def.Model
+	store.Wrap = wrap
 	store.Assembler = assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget)
 	store.Recorder = memory.NewRecorder(memStore)
 

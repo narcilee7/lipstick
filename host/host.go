@@ -63,6 +63,10 @@ type Config struct {
 	// Model is the definition's preferred model, applied at runtime start for
 	// engines that take it there.
 	Model string
+	// Wrap prepares the harness process for sandboxed execution. It is applied
+	// once, when the runtime starts; per-session enforcement is a driver-level
+	// (harness-internal) concern for engines that share one process.
+	Wrap harness.ProcessWrapper
 	// MaxQueue is the per-session backlog for turns submitted while a run is
 	// active. Defaults to 8.
 	MaxQueue int
@@ -162,7 +166,13 @@ func (h *Host) Start(ctx context.Context) error {
 	provider := h.cfg.Provider
 	h.mu.Unlock()
 
-	rt, err := provider.Start(ctx, harness.RuntimeSpec{WorkDir: h.cfg.WorkDir, Env: h.cfg.Env, Args: h.cfg.Args, Model: h.cfg.Model})
+	rt, err := provider.Start(ctx, harness.RuntimeSpec{
+		WorkDir: h.cfg.WorkDir,
+		Env:     h.cfg.Env,
+		Args:    h.cfg.Args,
+		Model:   h.cfg.Model,
+		Wrap:    h.cfg.Wrap,
+	})
 	if err != nil {
 		return fmt.Errorf("host: start harness: %w", err)
 	}

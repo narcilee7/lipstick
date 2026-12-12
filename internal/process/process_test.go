@@ -2,6 +2,9 @@ package process
 
 import (
 	"bufio"
+	"errors"
+	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -62,5 +65,46 @@ func TestStderrCaptured(t *testing.T) {
 	p.Wait()
 	if !strings.Contains(p.StderrTail(), "oops") {
 		t.Fatalf("stderr tail = %q", p.StderrTail())
+	}
+}
+
+// A wrapper is how a sandbox gets around a harness process without the driver
+// knowing. It must replace the command, run its cleanup after exit, and fail
+// loudly rather than start an unenforced process.
+func TestWrapReplacesCommandAndCleansUp(t *testing.T) {
+	cleaned := false
+	p, err := Start(Spec{
+		Path: "/nonexistent/harness",
+		Wrap: func(*exec.Cmd) (*exec.Cmd, func(), error) {
+			return exec.Command("sh", "-c", "echo wrapped"), func() { cleaned = true }, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(p.Stdout())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "wrapped" {
+		t.Fatalf("stdout = %q", out)
+	}
+	if !cleaned {
+		t.Fatal("wrapper cleanup did not run after exit")
+	}
+}
+
+func TestWrapErrorPreventsStart(t *testing.T) {
+	_, err := Start(Spec{
+		Path: "sh",
+		Wrap: func(*exec.Cmd) (*exec.Cmd, func(), error) {
+			return nil, nil, errors.New("sandbox unavailable")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "sandbox unavailable") {
+		t.Fatalf("err = %v", err)
 	}
 }
