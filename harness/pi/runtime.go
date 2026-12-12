@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/eventbus"
 	"github.com/lipstick-dev/lipstick/internal/transport"
-	"github.com/lipstick-dev/lipstick/protocol"
 )
 
 type response struct {
@@ -22,61 +22,13 @@ type response struct {
 	Error   string          `json:"error"`
 }
 
-// broker fans session events out to run subscribers. Channels are buffered;
-// ephemeral events drop when a subscriber stalls, durable events block
-// (durable never lost at the driver level).
-type broker struct {
-	mu   sync.Mutex
-	subs map[chan protocol.Event]struct{}
-}
-
-func newBroker() *broker {
-	return &broker{subs: make(map[chan protocol.Event]struct{})}
-}
-
-func (b *broker) subscribe() chan protocol.Event {
-	ch := make(chan protocol.Event, 256)
-	b.mu.Lock()
-	b.subs[ch] = struct{}{}
-	b.mu.Unlock()
-	return ch
-}
-
-func (b *broker) unsubscribe(ch chan protocol.Event) {
-	b.mu.Lock()
-	delete(b.subs, ch)
-	b.mu.Unlock()
-}
-
-func (b *broker) publish(ev protocol.Event) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for ch := range b.subs {
-		select {
-		case ch <- ev:
-		default:
-			if ev.Type.Durable() {
-				ch <- ev
-			}
-		}
-	}
-}
-
-func (b *broker) closeAll() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for ch := range b.subs {
-		close(ch)
-		delete(b.subs, ch)
-	}
-}
-
 type runtime struct {
 	enc     *transport.Encoder
 	encMu   sync.Mutex
-	broker  *broker
+	bus     *eventbus.Bus
 	mu      sync.Mutex
 	pending map[string]chan response
+	stash   map[string]response // responses arriving before their pending registration
 	nextID  atomic.Int64
 	exited  chan struct{}
 	exitErr error
@@ -85,8 +37,9 @@ type runtime struct {
 
 func newRuntime() *runtime {
 	return &runtime{
-		broker:  newBroker(),
+		bus:     eventbus.New(),
 		pending: make(map[string]chan response),
+		stash:   make(map[string]response),
 		exited:  make(chan struct{}),
 	}
 }
@@ -145,6 +98,16 @@ func (r *runtime) command(ctx context.Context, cmd map[string]any) (response, er
 		return response{}, err
 	}
 
+	// A response may have arrived between send and our wait (Pi can emit
+	// correlated records eagerly); check the stash first.
+	r.mu.Lock()
+	if resp, ok := r.stash[id]; ok {
+		delete(r.stash, id)
+		r.mu.Unlock()
+		return resp, nil
+	}
+	r.mu.Unlock()
+
 	select {
 	case resp := <-ch:
 		return resp, nil
@@ -197,7 +160,11 @@ func (r *runtime) readLoop(stdout io.Reader) {
 			if err := json.Unmarshal(raw, &resp); err == nil {
 				r.mu.Lock()
 				ch := r.pending[resp.ID]
-				delete(r.pending, resp.ID)
+				if ch != nil {
+					delete(r.pending, resp.ID)
+				} else {
+					r.stash[resp.ID] = resp
+				}
 				r.mu.Unlock()
 				if ch != nil {
 					ch <- resp
@@ -206,7 +173,7 @@ func (r *runtime) readLoop(stdout io.Reader) {
 			continue
 		}
 		if ev, ok := convertEvent(raw); ok {
-			r.broker.publish(ev)
+			r.bus.Publish(ev)
 		}
 	}
 }
@@ -224,7 +191,7 @@ func (r *runtime) onExit(err error) {
 		delete(r.pending, key)
 	}
 	r.mu.Unlock()
-	r.broker.closeAll()
+	r.bus.CloseAll()
 	close(r.exited)
 }
 

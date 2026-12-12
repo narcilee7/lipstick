@@ -20,7 +20,7 @@ type Recorder struct {
 }
 
 func NewRecorder(w io.Writer) *Recorder {
-	return &Recorder{enc: transport.NewEncoder(w)}
+	return &Recorder{w: w, enc: transport.NewEncoder(w)}
 }
 
 // Write appends a raw JSONL record (a full line, with or without the

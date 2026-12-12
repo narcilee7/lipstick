@@ -1,0 +1,225 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"sync"
+
+	"github.com/sourcegraph/jsonrpc2"
+
+	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/eventbus"
+	"github.com/lipstick-dev/lipstick/protocol"
+)
+
+const methodApproval = "serverRequest/approval"
+
+type runtime struct {
+	cwd      string
+	approval ApprovalHandler
+
+	conn   *jsonrpc2.Conn
+	bus    *eventbus.Bus
+	exited chan struct{}
+
+	mu     sync.Mutex
+	turnID string
+}
+
+func newRuntime(cwd string, approval ApprovalHandler) *runtime {
+	return &runtime{
+		cwd:      cwd,
+		approval: approval,
+		bus:      eventbus.New(),
+		exited:   make(chan struct{}),
+	}
+}
+
+// connect wires the runtime to an app-server stream. Used by Start with
+// process pipes and by tests with io.Pipe pairs.
+func (r *runtime) connect(stdin io.Writer, stdout io.Reader, closer func() error) {
+	stream := &rwc{r: stdout, w: stdin, closer: closer}
+	r.conn = jsonrpc2.NewConn(context.Background(), jsonrpc2.NewPlainObjectStream(stream), handler{r: r})
+	go func() {
+		<-r.conn.DisconnectNotify()
+		r.onExit()
+	}()
+}
+
+// handshake performs the two-step initialize/initialized exchange.
+func (r *runtime) handshake(ctx context.Context) error {
+	var init json.RawMessage
+	if err := r.conn.Call(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{"name": "lipstick", "version": "0.1.0"},
+		"capabilities": map[string]any{
+			"experimentalApi":           true,
+			"optOutNotificationMethods": []string{},
+		},
+	}, &init); err != nil {
+		return err
+	}
+	return r.conn.Notify(ctx, "initialized", map[string]any{})
+}
+
+func (r *runtime) Capabilities() harness.CapabilitySet { return capabilities }
+
+func (r *runtime) NewSession(ctx context.Context, _ harness.SessionSpec) (harness.BoundSession, error) {
+	var res json.RawMessage
+	if err := r.conn.Call(ctx, "thread/start", map[string]any{"cwd": r.cwd}, &res); err != nil {
+		return nil, err
+	}
+	threadID := threadIDFrom(res)
+	if threadID == "" {
+		return nil, errNoThreadID
+	}
+	return &session{rt: r, threadID: threadID}, nil
+}
+
+func (r *runtime) Resume(ctx context.Context, ref harness.SessionRef) (harness.BoundSession, error) {
+	var res json.RawMessage
+	if err := r.conn.Call(ctx, "thread/resume", map[string]any{"threadId": ref.Value}, &res); err != nil {
+		return nil, err
+	}
+	return &session{rt: r, threadID: ref.Value}, nil
+}
+
+func (r *runtime) Close(ctx context.Context) error {
+	return r.conn.Close()
+}
+
+func (r *runtime) onExit() {
+	select {
+	case <-r.exited:
+		return
+	default:
+	}
+	r.bus.CloseAll()
+	close(r.exited)
+}
+
+func (r *runtime) currentTurnID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.turnID
+}
+
+var _ harness.Runtime = (*runtime)(nil)
+var _ harness.Resumable = (*runtime)(nil)
+
+var errNoThreadID = &jsonrpc2.Error{Code: -32000, Message: "codex: thread/start returned no thread id"}
+
+func threadIDFrom(res json.RawMessage) string {
+	var out struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return ""
+	}
+	if out.Thread.ID != "" {
+		return out.Thread.ID
+	}
+	return out.ID
+}
+
+// handler routes wire callbacks into the runtime. Notifications are handled
+// inline so item lifecycle ordering is preserved; approval decisions run
+// asynchronously and reply when decided, so a slow policy never stalls the
+// read loop for other sessions sharing this app-server process.
+type handler struct{ r *runtime }
+
+func (h handler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) {
+	if req.Notif {
+		h.handleNotification(req.Method, *req.Params)
+		return
+	}
+	if req.Method != methodApproval {
+		_ = conn.ReplyWithError(ctx, req.ID, &jsonrpc2.Error{Code: jsonrpc2.CodeMethodNotFound, Message: "method not found: " + req.Method})
+		return
+	}
+	go h.r.decideApproval(ctx, conn, req)
+}
+
+func (h handler) handleNotification(method string, params json.RawMessage) {
+	if method == "turn/started" {
+		var p struct {
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if err := json.Unmarshal(params, &p); err == nil && p.Turn.ID != "" {
+			h.r.mu.Lock()
+			h.r.turnID = p.Turn.ID
+			h.r.mu.Unlock()
+		}
+	}
+	if method == "turn/completed" {
+		h.r.bus.Publish(protocol.Event{
+			Type:    protocol.EventTurnCompleted,
+			Payload: protocol.TurnCompletedPayload{StopReason: "stop"},
+		})
+		// Codex has no settled event; a completed turn settles the session.
+		h.r.bus.Publish(protocol.Event{
+			Type:    protocol.EventSessionState,
+			Payload: protocol.SessionStatePayload{Kind: protocol.SessionSettled},
+		})
+		return
+	}
+	if ev, ok := convertNotification(method, params); ok {
+		h.r.bus.Publish(ev)
+	}
+}
+
+// decideApproval surfaces the request as a durable event and replies with
+// the policy decision once made.
+func (r *runtime) decideApproval(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) {
+	var p struct {
+		Type    string `json:"type"`
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(*req.Params, &p)
+
+	approvalReq := protocol.ApprovalRequestPayload{
+		ApprovalID: jsonIDString(req.ID),
+		Kind:       protocol.ApprovalCommandExecution,
+		Title:      p.Command,
+		Detail:     *req.Params,
+	}
+	r.bus.Publish(protocol.Event{Type: protocol.EventApprovalRequest, Payload: approvalReq})
+
+	decision := protocol.DecisionDeny
+	if r.approval != nil {
+		decision = r.approval(ctx, approvalReq)
+	}
+	r.bus.Publish(protocol.Event{
+		Type:    protocol.EventApprovalResolved,
+		Payload: protocol.ApprovalResolvedPayload{ApprovalID: approvalReq.ApprovalID, Decision: decision},
+	})
+	_ = conn.Reply(ctx, req.ID, map[string]any{"decision": decisionToWire(decision)})
+}
+
+func decisionToWire(d protocol.ApprovalDecision) string {
+	switch d {
+	case protocol.DecisionAllow, protocol.DecisionAllowOnce:
+		return "accept"
+	case protocol.DecisionAllowSession:
+		return "acceptForSession"
+	case protocol.DecisionCancel:
+		return "cancel"
+	default:
+		return "decline"
+	}
+}
+
+// jsonIDString renders a request id as its plain string form. ID.String
+// quotes string ids (it targets logging), so unquote first.
+func jsonIDString(id jsonrpc2.ID) string {
+	var s string
+	if err := json.Unmarshal([]byte(id.String()), &s); err == nil {
+		return s
+	}
+	return id.String()
+}

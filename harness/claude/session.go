@@ -1,0 +1,61 @@
+package claude
+
+import (
+	"context"
+
+	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/runwatch"
+	"github.com/lipstick-dev/lipstick/protocol"
+)
+
+type session struct {
+	rt *runtime
+}
+
+func (s *session) Ref() harness.SessionRef {
+	return harness.SessionRef{Driver: "claude-code", Value: s.rt.currentSessionID()}
+}
+
+// Run writes one user message onto the persistent stdin stream.
+func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHandle, error) {
+	msg := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": contentBlocks(input),
+		},
+	}
+	if err := s.rt.write(msg); err != nil {
+		return nil, err
+	}
+	return runwatch.Start(s.rt.bus, s.rt.exited), nil
+}
+
+// Interrupt asks the CLI to stop the current turn; it resolves through the
+// event stream like every other driver.
+func (s *session) Interrupt(ctx context.Context) error {
+	return s.rt.write(map[string]any{"type": "interrupt"})
+}
+
+func (s *session) Close(ctx context.Context) error { return nil }
+
+var _ harness.BoundSession = (*session)(nil)
+var _ harness.Interruptible = (*session)(nil)
+
+func contentBlocks(input protocol.Input) []map[string]any {
+	var out []map[string]any
+	for _, m := range input.Messages {
+		for _, b := range m.Content {
+			switch b.Type {
+			case protocol.BlockText:
+				out = append(out, map[string]any{"type": "text", "text": b.Text})
+			case protocol.BlockImage:
+				out = append(out, map[string]any{
+					"type":   "image",
+					"source": map[string]any{"type": "base64", "media_type": b.MIMEType, "data": b.Data},
+				})
+			}
+		}
+	}
+	return out
+}

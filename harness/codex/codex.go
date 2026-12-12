@@ -67,14 +67,16 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 		return nil, err
 	}
 	rt := newRuntime(spec.WorkDir, p.opts.ApprovalHandler)
-	rt.connect(proc.Stdin(), proc.Stdout())
+	rt.connect(proc.Stdin(), proc.Stdout(), func() error { return proc.Stdin().Close() })
 	if err := rt.handshake(ctx); err != nil {
+		rt.conn.Close()
 		_ = proc.Terminate(2 * time.Second) // best-effort cleanup; the handshake error is what matters
 		return nil, err
 	}
 	go func() {
-		err := proc.Wait()
-		rt.onExit(err)
+		// Exit status is delivered through onExit; the error has no caller.
+		_ = proc.Wait()
+		rt.onExit()
 	}()
 	return rt, nil
 }
