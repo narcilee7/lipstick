@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[愿景](../vision/vision-first.md)、[架构 v2](../../archirecture/2026-12-12-v2.md) §8、[harness 协议调研](../../research/2026-12-12-harness-protocols.md)、[ADR-0006](./0006-driver-everything.md)
+- 关联：[愿景](../vision/vision-first.md)、[架构 v2](../archirecture/2026-12-12-v2.md) §8、[harness 协议调研](../research/2026-12-12-harness-protocols.md)、[ADR-0006](./0006-driver-everything.md)
 
 ## 背景
 

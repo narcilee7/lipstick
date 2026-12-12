@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §9.2、[ADR-0009](./0009-environment-and-sandbox.md)、[ADR-0010](./0010-resource-projection.md)、[ADR-0012](./0012-tool-plane.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §9.2、[ADR-0009](./0009-environment-and-sandbox.md)、[ADR-0010](./0010-resource-projection.md)、[ADR-0012](./0012-tool-plane.md)
 
 ## 背景
 

@@ -1,8 +1,8 @@
-# ADR-0011：ACP 同时作委派协议与集成协议（双角色 + 映射规则 + 落地顺序）
+# ADR-0037：ACP 同时作委派协议与集成协议（双角色 + 映射规则 + 落地顺序）
 
 - 日期：2026-12-12
-- 状态：accepted
-- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §11（委派定案 ACP）、[harness gap](./2026-12-12-harness-gap.md)、[Agent 运行时调研](../research/2026-12-12-agent-runtimes.md)、[ADR-0003](./0003-compose-not-build.md)
+- 状态：accepted（原编号 0011，与「每轮上下文装配」冲突；0034、0036 相继被并发决策占用，最终编为 0037）
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §11（委派定案 ACP）、[harness gap](../capabilities/2026-12-12-harness-gap.md)、[Agent 运行时调研](../research/2026-12-12-agent-runtimes.md)、[ADR-0003](./0003-compose-not-build.md)
 - 明确排除：人类多人协作（共享会话/多主体审批/记忆分区）不做。协作轴只有 Agent ↔ Agent。
 
 ## 背景

@@ -1,4 +1,4 @@
-# ADR-0034：Cloud harness —— SSH 放置，协议不变
+# ADR-0035：Cloud harness —— SSH 放置，协议不变
 
 - 日期：2026-12-12
 - 状态：accepted

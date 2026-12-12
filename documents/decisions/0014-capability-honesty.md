@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §5、[ADR-0006](./0006-driver-everything.md)、[ADR-0010](./0010-resource-projection.md)、[ADR-0012](./0012-tool-plane.md)、[ADR-0013](./0013-sandbox-enforcement.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §5、[ADR-0006](./0006-driver-everything.md)、[ADR-0010](./0010-resource-projection.md)、[ADR-0012](./0012-tool-plane.md)、[ADR-0013](./0013-sandbox-enforcement.md)
 
 ## 背景
 

@@ -1,4 +1,4 @@
-# ADR-0035：引擎版本门控 —— SupportedRange 真正生效
+# ADR-0036：引擎版本门控 —— SupportedRange 真正生效
 
 - 日期：2026-12-12
 - 状态：accepted

@@ -45,7 +45,7 @@ type Options struct {
 	// Version is the lipstick build version, announced by the tool ingress.
 	Version string
 	// DelegateAgent, when set, is an external ACP agent our agent may hand
-	// subtasks to through the delegate_task tool (ADR-0034).
+	// subtasks to through the delegate_task tool (ADR-0037).
 	DelegateAgent []string
 
 	// Registry and EventLog let a long-lived surface (serve) own one database

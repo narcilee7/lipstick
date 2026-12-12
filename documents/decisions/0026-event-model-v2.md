@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §6、[ADR-0011](./0011-turn-context-assembly.md)、[ADR-0015](./0015-cli-layering.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §6、[ADR-0011](./0011-turn-context-assembly.md)、[ADR-0015](./0015-cli-layering.md)
 
 ## 背景
 
