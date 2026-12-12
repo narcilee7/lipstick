@@ -66,13 +66,13 @@ func buildEnvironments(def agent.Definition, secrets credential.Store) ([]enviro
 			if err != nil {
 				return nil, fmt.Errorf("environment %q: %w", name, err)
 			}
-			headers, err := credential.ResolveMap(context.Background(), decl.MCP.Headers, secrets)
+			headers, headersFunc, err := mcpHeaders(name, decl.MCP, secrets, "check the credential this environment references")
 			if err != nil {
 				return nil, fmt.Errorf("environment %q: %w", name, err)
 			}
 			out = append(out, toolsource.New(toolsource.Options{
 				Name:   name,
-				Source: mcpSource(name, decl.MCP, mcpEnv, headers),
+				Source: mcpSource(name, decl.MCP, mcpEnv, headers, headersFunc),
 			}))
 
 		case agent.EnvComputer:
@@ -96,19 +96,24 @@ func buildEnvironments(def agent.Definition, secrets credential.Store) ([]enviro
 	return append(out, connected...), nil
 }
 
-func mcpSource(name string, cfg *agent.MCPEnvironment, env, headers map[string]string) environment.ToolSource {
-	transport := cfg.Transport
-	if transport == "" {
-		transport = "stdio"
-	}
+func mcpSource(name string, cfg *agent.MCPEnvironment, env, headers map[string]string, headersFunc func(context.Context) (map[string]string, error)) environment.ToolSource {
 	return environment.ToolSource{
-		Name:      name,
-		Transport: transport,
-		Command:   cfg.Command,
-		Env:       env,
-		Endpoint:  cfg.Endpoint,
-		Headers:   headers,
+		Name:        name,
+		Transport:   mcpTransport(cfg),
+		Command:     cfg.Command,
+		Env:         env,
+		Endpoint:    cfg.Endpoint,
+		Headers:     headers,
+		HeadersFunc: headersFunc,
 	}
+}
+
+// mcpTransport defaults to stdio, the transport every MCP server supports.
+func mcpTransport(cfg *agent.MCPEnvironment) string {
+	if cfg.Transport == "" {
+		return "stdio"
+	}
+	return cfg.Transport
 }
 
 // computerSource is the Playwright MCP preset. The server owns the actual

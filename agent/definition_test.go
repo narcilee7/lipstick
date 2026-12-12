@@ -373,3 +373,55 @@ func TestBudgetIsACeiling(t *testing.T) {
 		t.Fatal("a negative budget was accepted")
 	}
 }
+
+// A preset connector says "this known system" and an explicit mcp block says
+// "this server". Declaring both is a definition that cannot be answered, so it
+// fails at load with the reason (ADR-0040).
+func TestConnectorPresetAndExplicitMCPAreExclusive(t *testing.T) {
+	def, err := agentfile.Load(writeDef(t, `
+name: a
+harness: pi
+connectors:
+  - name: github
+    type: github
+    secret: github
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Connectors[0].Type != "github" || def.Connectors[0].MCP != nil {
+		t.Fatalf("connector = %+v", def.Connectors[0])
+	}
+
+	for _, bad := range []string{
+		// both forms
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: github, secret: github, mcp: {command: [x], env: {T: ${secret:github}}}}\n",
+		// unknown preset: fails at load, not at the first tool call
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: gihub, secret: github}\n",
+		// a type is a name, not a reference or a tool prefix
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: \"git__hub\", secret: github}\n",
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: \"${secret:x}\", secret: github}\n",
+		// the secret name is still what identifies the credential
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: github}\n",
+	} {
+		if _, err := agentfile.Load(writeDef(t, bad)); err == nil {
+			t.Fatalf("accepted invalid connector:\n%s", bad)
+		}
+	}
+}
+
+// Swapping which secret a preset connector uses is a new identity; swapping the
+// value behind the name is not.
+func TestPresetConnectorDigestNamesTheSecret(t *testing.T) {
+	def, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nconnectors:\n  - {name: github, type: github, secret: work}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nconnectors:\n  - {name: github, type: github, secret: personal}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == other.Digest() {
+		t.Fatal("digest ignored which secret the preset connector is signed in with")
+	}
+}

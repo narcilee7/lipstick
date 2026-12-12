@@ -38,6 +38,14 @@ func TestRulesCatchViolations(t *testing.T) {
 		rule  string
 	}{
 		{
+			name: "core reaching a driver through another core package",
+			graph: archtest.Graph{
+				"connector":  {"lipstick/credential"},
+				"credential": {"github.com/99designs/keyring"},
+			},
+			rule: "core purity",
+		},
+		{
 			name: "framework importing the composition root",
 			graph: archtest.Graph{
 				"host": {"lipstick/compose", "lipstick/protocol"},

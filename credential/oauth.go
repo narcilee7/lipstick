@@ -3,6 +3,7 @@ package credential
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,65 @@ type oauthDocument struct {
 
 func (d oauthDocument) valid() bool {
 	return d.AccessToken != "" && d.RefreshToken != "" && d.TokenURL != ""
+}
+
+// OAuthValue is the exported shape of a self-refreshing credential, written by
+// the login flow (`lipstick connectors login`) and read back by WithOAuth.
+//
+// It exists so the token-endpoint details stay in this package: a caller
+// decides where the tokens came from, not how they are stored or refreshed.
+type OAuthValue struct {
+	AccessToken  string
+	RefreshToken string
+	TokenURL     string
+	ClientID     string
+	ClientSecret string
+	ExpiresAt    time.Time
+}
+
+// Encode renders the value as the JSON document WithOAuth recognizes.
+func (v OAuthValue) Encode() (string, error) {
+	if v.AccessToken == "" {
+		return "", errors.New("credential: oauth value has no access token")
+	}
+	data, err := json.Marshal(oauthDocument{
+		AccessToken:  v.AccessToken,
+		RefreshToken: v.RefreshToken,
+		TokenURL:     v.TokenURL,
+		ClientID:     v.ClientID,
+		ClientSecret: v.ClientSecret,
+		ExpiresAt:    v.ExpiresAt,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// ParseOAuth reads a stored value back as a self-refreshing credential.
+//
+// It is the read half of OAuthValue: a status command needs the expiry to say
+// "renews in 40 minutes", and a plain token has none.
+func ParseOAuth(raw string) (OAuthValue, bool) {
+	var doc oauthDocument
+	if json.Unmarshal([]byte(raw), &doc) != nil || !doc.valid() {
+		return OAuthValue{}, false
+	}
+	return OAuthValue{
+		AccessToken:  doc.AccessToken,
+		RefreshToken: doc.RefreshToken,
+		TokenURL:     doc.TokenURL,
+		ClientID:     doc.ClientID,
+		ClientSecret: doc.ClientSecret,
+		ExpiresAt:    doc.ExpiresAt,
+	}, true
+}
+
+// IsOAuth reports whether a stored value refreshes itself. A plain token — the
+// `lipstick secrets set` path — is not this shape and says so.
+func IsOAuth(raw string) bool {
+	_, ok := ParseOAuth(raw)
+	return ok
 }
 
 // WithOAuth wraps a store so an OAuth document is refreshed before it is
@@ -108,6 +168,12 @@ func (s *oauthStore) refresh(ctx context.Context, doc oauthDocument) (oauthDocum
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", doc.RefreshToken)
+	if doc.ClientID != "" {
+		form.Set("client_id", doc.ClientID)
+	}
+	if doc.ClientSecret != "" {
+		form.Set("client_secret", doc.ClientSecret)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, doc.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return oauthDocument{}, err

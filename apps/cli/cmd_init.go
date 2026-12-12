@@ -50,7 +50,14 @@ func initFiles(kind string) (map[string]string, error) {
 	switch kind {
 	case "personal":
 		return map[string]string{
-			"agent.yaml":            "name: personal\nharness: pi\napprovals: ask\n",
+			// The commented connector is the whole point of the catalog: three
+			// lines and a secret instead of six lines of server plumbing.
+			// `lipstick connectors list` names the rest.
+			"agent.yaml": "name: personal\nharness: pi\napprovals: ask\n" +
+				"# connectors:\n" +
+				"#   - name: github\n" +
+				"#     type: github\n" +
+				"#     secret: github\n",
 			"context/persona.md":    "# Persona\n\nYou are the owner's agent. Act in the world they gave you, and ask before a consequence they did not already allow.\n",
 			"skills/notes/SKILL.md": "# Notes\n\nKeep a short record of what the owner asked you to remember.\n",
 		}, nil

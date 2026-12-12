@@ -20,15 +20,24 @@ type Budget struct {
 // approval rule can match. The secret is a credential-store name, never a
 // value. Tools arrive through an MCP server lipstick does not reimplement
 // (ADR-0038).
+//
+// There are two ways to say which server: Type names a preset from the
+// connector catalog (ADR-0040), MCP names one explicitly. Both end up as the
+// same composed environment; the preset only removes the transcription.
 type Connector struct {
 	// Name is unique on the definition and must not contain "__".
 	Name string `yaml:"name" json:"name"`
+	// Type names a preset in the connector catalog (ADR-0040), which supplies
+	// the launch spec and the injection site. It is mutually exclusive with
+	// MCP: one says "this known system", the other says "this server".
+	Type string `yaml:"type,omitempty" json:"type,omitempty"`
 	// Secret is the credential-store name whose value this connector injects.
-	// The definition must reference ${secret:<Secret>} in the MCP env or headers,
-	// so the injection site is visible and hashed, and the value is not.
+	// With MCP, the definition must reference ${secret:<Secret>} in the env or
+	// headers, so the injection site is visible and hashed, and the value is
+	// not. With Type, the preset supplies that reference at expansion time.
 	Secret string `yaml:"secret" json:"secret"`
 	// MCP is the composed server. lipstick launches it and prefixes its tools.
-	MCP *MCPEnvironment `yaml:"mcp" json:"mcp"`
+	MCP *MCPEnvironment `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 }
 
 // validateConnectors checks identity, the required secret reference, and
@@ -52,8 +61,21 @@ func validateConnectors(connectors []Connector, envs []Environment) error {
 		if c.Secret == "" || strings.ContainsAny(c.Secret, "{}:$") {
 			return fmt.Errorf("connector %q: secret must be a credential name, not a reference or a value", c.Name)
 		}
+		if c.Type != "" {
+			// A preset connector: the catalog owns the launch spec, compose
+			// owns expansion, and connector.ValidateDefinition owns rejecting
+			// a type that does not exist. Here we only refuse the two ways a
+			// declaration can be self-contradictory.
+			if c.MCP != nil {
+				return fmt.Errorf("connector %q: declare either type or mcp, not both", c.Name)
+			}
+			if containsSeparator(c.Type) || strings.ContainsAny(c.Type, " \t${}") {
+				return fmt.Errorf("connector %q: invalid type %q", c.Name, c.Type)
+			}
+			continue
+		}
 		if c.MCP == nil || (len(c.MCP.Command) == 0 && c.MCP.Endpoint == "") {
-			return fmt.Errorf("connector %q: mcp needs a command or endpoint", c.Name)
+			return fmt.Errorf("connector %q: mcp needs a command or endpoint (or name a preset with type)", c.Name)
 		}
 		if !connectorInjects(c) {
 			return fmt.Errorf("connector %q: ${secret:%s} must appear in mcp env or headers", c.Name, c.Secret)

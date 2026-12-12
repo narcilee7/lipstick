@@ -43,8 +43,11 @@ lipstick 的架构决策记录。状态为 `accepted` 的决策对架构文档�
 | --- | --- | --- |
 | [0010](./0010-resource-projection.md) | 资源投影：canonical 资源 + per-harness profile + 有损声明 | accepted |
 | [0012](./0012-tool-plane.md) | 工具面闭环：环境 → 工具目录 → MCP ingress | accepted |
+| [0025](./0025-composition-core.md) | 组合核心提升为根包 `compose` | accepted |
 | [0027](./0027-policy-engine.md) | PolicyEngine：一个决策点，三种表面 | accepted |
 | [0038](./0038-connectors.md) | 连接器是定义里的身份：声明、注入、可点名的审批、审计与收回 | accepted |
+| [0040](./0040-connector-presets.md) | 连接器预设：`type:` 是受测试的启动描述，不是第二条实现路径 | accepted |
+| [0041](./0041-oauth-first-authorization.md) | 首次 OAuth 授权：`connectors login`，刷新早就在凭证层 | accepted |
 
 ## 环境与沙箱
 

@@ -31,6 +31,7 @@ type Graph map[string][]string
 var corePackages = map[string]bool{
 	"protocol":            true,
 	"agent":               true,
+	"connector":           true,
 	"resource":            true,
 	"resource/binder":     true,
 	"capability":          true,
@@ -88,13 +89,22 @@ func Check(g Graph) []Violation {
 			}
 		}
 
-		// 3. Contract packages stay free of third-party dependencies.
+		// 3. Contract packages stay free of third-party dependencies — and stay
+		// free of them transitively. Direct imports are the easy half: a core
+		// package that imports another core package which imports a driver
+		// (credential → keyring) is just as un-embeddable, and the compiler has
+		// nothing to say about it. This rule was written after exactly that
+		// mistake (connector → credential) was caught by reading, not by CI.
 		if corePackages[short] {
 			for _, imp := range imports {
 				if isThirdParty(imp) {
 					out = append(out, Violation{short, "core purity",
 						"imports third-party " + imp})
 				}
+			}
+			for _, path := range transitiveThirdParty(g, short) {
+				out = append(out, Violation{short, "core purity",
+					"reaches third-party " + path + " transitively"})
 			}
 		}
 	}
@@ -105,6 +115,36 @@ func Check(g Graph) []Violation {
 		}
 		return out[i].Rule < out[j].Rule
 	})
+	return out
+}
+
+// transitiveThirdParty walks the module-local import graph from a package and
+// returns the third-party packages reachable through it, sorted.
+func transitiveThirdParty(g Graph, from string) []string {
+	seen := map[string]bool{from: true}
+	third := map[string]bool{}
+	queue := []string{from}
+	for len(queue) > 0 {
+		pkg := queue[0]
+		queue = queue[1:]
+		for _, imp := range g[pkg] {
+			if isThirdParty(imp) {
+				third[imp] = true
+				continue
+			}
+			local := strings.TrimPrefix(imp, "lipstick/")
+			if seen[local] {
+				continue
+			}
+			seen[local] = true
+			queue = append(queue, local)
+		}
+	}
+	out := make([]string, 0, len(third))
+	for imp := range third {
+		out = append(out, imp)
+	}
+	sort.Strings(out)
 	return out
 }
 

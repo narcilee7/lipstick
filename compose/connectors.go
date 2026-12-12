@@ -16,6 +16,7 @@ import (
 
 	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/capability"
+	"github.com/lipstick-dev/lipstick/connector"
 	"github.com/lipstick-dev/lipstick/credential"
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/toolsource"
@@ -55,37 +56,104 @@ func (p *eventPublisher) emit(ev protocol.Event) {
 
 // buildConnectors turns connector declarations into MCP environments.
 //
-// The secret must already exist. Deleting it is how a connector is revoked:
-// the next session refuses to start rather than running unsigned. Env and
-// headers are expanded here, so the value reaches the server and nowhere
-// that gets written into the definition or the digest.
+// A preset connector is expanded first (connector.Expand), so from here on both
+// forms look the same: an MCP environment whose env/headers hold a
+// ${secret:…} reference. The secret must already exist. Deleting it is how a
+// connector is revoked: the next session refuses to start rather than running
+// unsigned. Env and headers are expanded here, so the value reaches the server
+// and nowhere that gets written into the definition or the digest.
 func buildConnectors(def agent.Definition, secrets credential.Store) ([]environment.Environment, error) {
 	if len(def.Connectors) == 0 {
 		return nil, nil
 	}
 	out := make([]environment.Environment, 0, len(def.Connectors))
 	for _, c := range def.Connectors {
+		cfg, err := connectorEnvironment(c)
+		if err != nil {
+			return nil, err
+		}
 		if secrets == nil {
 			return nil, fmt.Errorf("connector %q: secret %q requires a credential store", c.Name, c.Secret)
 		}
+		// Startup check, not just a formality: it proves the credential exists
+		// and, for an OAuth connector, that it can still be refreshed. A
+		// connector that fails this refuses to start rather than running
+		// unsigned (ADR-0038).
 		if _, err := secrets.Get(context.Background(), c.Secret); err != nil {
 			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
 		}
-		env, err := credential.ResolveMap(context.Background(), c.MCP.Env, secrets)
+		// stdio servers get one environment for the life of the process; http
+		// servers are asked for headers on every request, so a token that
+		// expires mid-session is renewed instead of failing the tool call.
+		env, err := credential.ResolveMap(context.Background(), cfg.Env, secrets)
 		if err != nil {
 			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
 		}
-		headers, err := credential.ResolveMap(context.Background(), c.MCP.Headers, secrets)
+		headers, headersFunc, err := mcpHeaders(c.Name, &cfg, secrets, connectorRemedy(c))
 		if err != nil {
 			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
 		}
-		cfg := *c.MCP
 		out = append(out, toolsource.New(toolsource.Options{
 			Name:   c.Name,
-			Source: mcpSource(c.Name, &cfg, env, headers),
+			Source: mcpSource(c.Name, &cfg, env, headers, headersFunc),
 		}))
 	}
 	return out, nil
+}
+
+// connectorRemedy is the command that fixes a credential failure for this
+// connector, quoted in errors because "refresh: 400" answers no question.
+func connectorRemedy(c agent.Connector) string {
+	if c.Type != "" {
+		if p, ok := connector.Lookup(c.Type); ok && p.Auth == connector.AuthOAuth {
+			return "run `lipstick connectors login " + c.Name + "`"
+		}
+	}
+	return "run `lipstick secrets set " + c.Secret + "`"
+}
+
+// mcpHeaders decides how a server gets its HTTP headers.
+//
+// A request-time resolver is the difference between "the token you signed in
+// with" and "the token now": an MCP connection that lives for hours outlives an
+// hour-long access token, and reconnecting would throw away the session to fix
+// something the credential store already knows how to fix.
+func mcpHeaders(name string, cfg *agent.MCPEnvironment, secrets credential.Store, remedy string) (map[string]string, func(context.Context) (map[string]string, error), error) {
+	if len(cfg.Headers) == 0 {
+		return nil, nil, nil
+	}
+	if transport := mcpTransport(cfg); transport != "http" {
+		// A spawned process reads its environment once; there is nothing to
+		// renew without restarting it.
+		headers, err := credential.ResolveMap(context.Background(), cfg.Headers, secrets)
+		if err != nil {
+			return nil, nil, err
+		}
+		return headers, nil, nil
+	}
+	spec := make(map[string]string, len(cfg.Headers))
+	for k, v := range cfg.Headers {
+		spec[k] = v
+	}
+	return nil, func(ctx context.Context) (map[string]string, error) {
+		headers, err := credential.ResolveMap(ctx, spec, secrets)
+		if err != nil {
+			return nil, fmt.Errorf("credential for %s: %w — %s", name, err, remedy)
+		}
+		return headers, nil
+	}, nil
+}
+
+// connectorEnvironment is the launch spec of one connector, whichever way it
+// was declared. Expansion is pure: it emits a secret reference, never a value.
+func connectorEnvironment(c agent.Connector) (agent.MCPEnvironment, error) {
+	if c.Type != "" {
+		return connector.Expand(c)
+	}
+	if c.MCP == nil {
+		return agent.MCPEnvironment{}, fmt.Errorf("connector %q: no mcp server declared", c.Name)
+	}
+	return *c.MCP, nil
 }
 
 // connectorGuard refuses connector tool calls the policy does not allow.
