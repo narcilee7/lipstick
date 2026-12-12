@@ -29,10 +29,41 @@ type Router struct {
 	registry storage.RegistryStore
 	now      func() time.Time
 	newID    func() string
+	models   ModelResolver
+}
+
+// ModelPreference is the model a new session should run on. Provider and Model
+// are opaque strings passed to the harness; an empty preference means "use the
+// harness default".
+//
+// lipstick does not know model catalogs, prices, or fallbacks. It records the
+// decision at session creation and hands it to the binder — proxying model
+// traffic is explicitly out of scope (architecture §3.3).
+type ModelPreference struct {
+	Provider string
+	Model    string
+}
+
+// ModelResolver decides the model for a session from the conversation place it
+// started in. Per-channel model routing (fast model on a phone, strong model on
+// a desktop) is the motivating case.
+type ModelResolver interface {
+	ResolveModel(ctx context.Context, chanName string, s channel.Surface) (ModelPreference, bool)
+}
+
+// ModelResolverFunc adapts a function to ModelResolver.
+type ModelResolverFunc func(ctx context.Context, chanName string, s channel.Surface) (ModelPreference, bool)
+
+// ResolveModel implements ModelResolver.
+func (f ModelResolverFunc) ResolveModel(ctx context.Context, chanName string, s channel.Surface) (ModelPreference, bool) {
+	return f(ctx, chanName, s)
 }
 
 // RouterOption configures a Router.
 type RouterOption func(*Router)
+
+// WithModelResolver installs the per-channel model policy.
+func WithModelResolver(m ModelResolver) RouterOption { return func(r *Router) { r.models = m } }
 
 // WithClock injects time for tests.
 func WithClock(now func() time.Time) RouterOption { return func(r *Router) { r.now = now } }
@@ -62,6 +93,10 @@ func (r *Router) Resolve(ctx context.Context, agentInstance string, in channel.I
 	}
 
 	now := r.now()
+	var pref ModelPreference
+	if r.models != nil {
+		pref, _ = r.models.ResolveModel(ctx, in.Channel, in.Surface)
+	}
 	route = storage.RouteRecord{
 		SessionKey:      key,
 		AgentInstanceID: agentInstance,
@@ -76,6 +111,8 @@ func (r *Router) Resolve(ctx context.Context, agentInstance string, in channel.I
 		ID:              route.SessionID,
 		AgentInstanceID: agentInstance,
 		Name:            key,
+		Provider:        pref.Provider,
+		Model:           pref.Model,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}); err != nil {

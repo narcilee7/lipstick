@@ -28,8 +28,15 @@ type SessionRecord struct {
 	ID              string
 	AgentInstanceID string
 	Name            string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// Provider and Model are the session's resolved model preference,
+	// decided when the session is created (a channel may override the
+	// definition's default). Empty means "no preference": the harness keeps
+	// its own default. lipstick carries the decision; it never proxies model
+	// traffic (architecture §3.3).
+	Provider  string
+	Model     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Principal is a person, independent of the platform they arrive on. Identity

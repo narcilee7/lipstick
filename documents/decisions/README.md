@@ -7,3 +7,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0001](./0001-storage-interface.md) | 存储层按端口抽象，SQLite 仅为本地默认实现 | accepted |
 | [0002](./0002-apps-layout.md) | apps/ 交付层布局：CLI/TUI/Web 共享一套服务，根目录为可嵌入框架 | accepted |
 | [0003](./0003-compose-not-build.md) | 网关边界：只自研契约与治理，传输/适配一律组合成熟 SDK | accepted |
+| [0004](./0004-gateway-has-no-model-layer.md) | Gateway 不含模型层：只记录模型偏好，不代理/不做 fallback | accepted |

@@ -100,6 +100,10 @@ type Config struct {
 	Outbox Outbox
 	// Router replaces the default router.
 	Router *Router
+	// Models decides which model a new session runs on, per conversation
+	// place. Nil means every session uses the harness default. This only
+	// records a preference; lipstick never proxies model traffic.
+	Models ModelResolver
 	// Owner is shown pairing requests the gateway sends on the owner's
 	// behalf, when the guard needs it.
 	Owner *OwnerAddress
@@ -143,7 +147,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Auditor = edge.NewEventLogAuditor(cfg.Events, "gateway")
 	}
 	if cfg.Router == nil {
-		cfg.Router = NewRouter(cfg.Registry, WithClock(cfg.Now))
+		cfg.Router = NewRouter(cfg.Registry, WithClock(cfg.Now), WithModelResolver(cfg.Models))
 	}
 	timeout := cfg.ApprovalTimeout
 	if timeout == 0 {

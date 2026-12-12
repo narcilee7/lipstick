@@ -38,5 +38,6 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build
 - **Capability Bridge 入口**：`capability`（工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket，SDK 组合）。
 
 > 自研边界见 [ADR-0003](documents/decisions/0003-compose-not-build.md)：契约与治理自研，传输与平台适配复用成熟 SDK。
+> 模型边界见 [ADR-0004](documents/decisions/0004-gateway-has-no-model-layer.md)：gateway 记录模型偏好，绝不代理模型流量。
 
 > ⚠️ go.mod 中 module path `github.com/lipstick-dev/lipstick` 为占位，完成命名核查后统一替换。

@@ -465,3 +465,51 @@ func TestAuditRecordsTraffic(t *testing.T) {
 		t.Fatalf("audit event type = %q", events[0].Type)
 	}
 }
+
+// A channel may pin a model for the sessions it starts (fast model on a phone,
+// strong model on a desktop). The decision is recorded on the session so the
+// binder can pass it to the harness; lipstick never proxies model traffic.
+func TestModelPreferenceIsRecordedOnTheSession(t *testing.T) {
+	f := newFixture(t, fake.AllCaps(), func(cfg *gateway.Config) {
+		cfg.Models = gateway.ModelResolverFunc(func(_ context.Context, chanName string, s channel.Surface) (gateway.ModelPreference, bool) {
+			if chanName == "fake" && s.Kind == channel.SurfaceDM {
+				return gateway.ModelPreference{Provider: "anthropic", Model: "claude-fast"}, true
+			}
+			return gateway.ModelPreference{}, false
+		})
+	})
+	ctx := context.Background()
+
+	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
+		t.Fatal(err)
+	}
+	route, err := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.registry.GetSession(ctx, route.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Provider != "anthropic" || rec.Model != "claude-fast" {
+		t.Fatalf("session model = %q/%q, want anthropic/claude-fast", rec.Provider, rec.Model)
+	}
+}
+
+// No resolver (or no match) must leave the session on the harness default
+// rather than inventing a model.
+func TestModelPreferenceDefaultsToHarnessDefault(t *testing.T) {
+	f := newFixture(t, fake.AllCaps())
+	ctx := context.Background()
+	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
+		t.Fatal(err)
+	}
+	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	rec, err := f.registry.GetSession(ctx, route.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Provider != "" || rec.Model != "" {
+		t.Fatalf("session model = %q/%q, want empty (harness default)", rec.Provider, rec.Model)
+	}
+}

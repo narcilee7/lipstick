@@ -172,6 +172,31 @@ func RunRegistrySuite(t *testing.T, newStore func() storage.RegistryStore) {
 		}
 	})
 
+	t.Run("session round-trips its model preference", func(t *testing.T) {
+		s := newStore()
+		must(t, s.UpsertSession(ctx, storage.SessionRecord{
+			ID: "s1", AgentInstanceID: "a1", Name: "main::telegram:dm:42",
+			Provider: "anthropic", Model: "claude-fast",
+			CreatedAt: now, UpdatedAt: now,
+		}))
+		got, err := s.GetSession(ctx, "s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Provider != "anthropic" || got.Model != "claude-fast" {
+			t.Fatalf("model = %q/%q, want anthropic/claude-fast", got.Provider, got.Model)
+		}
+		// Empty preference means "harness default" and must survive as empty.
+		must(t, s.UpsertSession(ctx, storage.SessionRecord{ID: "s2", AgentInstanceID: "a1", CreatedAt: now}))
+		got, err = s.GetSession(ctx, "s2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Provider != "" || got.Model != "" {
+			t.Fatalf("default session model = %q/%q, want empty", got.Provider, got.Model)
+		}
+	})
+
 	t.Run("principals round-trip", func(t *testing.T) {
 		s := newStore()
 		must(t, s.UpsertPrincipal(ctx, storage.PrincipalRecord{ID: "p1", DisplayName: "Alice", CreatedAt: now}))
