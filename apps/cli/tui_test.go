@@ -113,7 +113,7 @@ func TestParseOwner(t *testing.T) {
 	if got, err := parseOwner("  "); err != nil || got != (channel.Identity{}) {
 		t.Errorf("empty owner = %+v, %v", got, err)
 	}
-	for _, bad := range []string{"telegram", "telegram:", ":42", "slack:42"} {
+	for _, bad := range []string{"telegram", "telegram:", ":42", "pigeon:42"} {
 		if _, err := parseOwner(bad); err == nil {
 			t.Errorf("parseOwner(%q) accepted", bad)
 		}

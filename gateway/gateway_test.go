@@ -13,6 +13,7 @@ import (
 	"github.com/lipstick-dev/lipstick/gateway"
 	"github.com/lipstick-dev/lipstick/gateway/edge"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/storage"
 	"github.com/lipstick-dev/lipstick/storage/mem"
 )
 
@@ -538,5 +539,34 @@ func TestAgentMessageIsDeliveredAsNotification(t *testing.T) {
 	sent := f.ch.Sent()
 	if len(sent) != 1 || !strings.Contains(sent[0].Text(), "ship it on Friday") {
 		t.Fatalf("sent = %+v", sent)
+	}
+}
+
+func TestNotifyPrincipalSpeaksFirst(t *testing.T) {
+	f := newFixture(t, fake.AllCaps())
+	ctx := context.Background()
+	now := time.Now()
+	if err := f.registry.Identities().UpsertPrincipal(ctx, storage.PrincipalRecord{
+		ID: "owner", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.registry.Identities().Bind(ctx, storage.IdentityBinding{
+		PrincipalID: "owner", Channel: "fake", UserID: "42", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.NotifyPrincipal(ctx, "owner", "Memory consolidated."); err != nil {
+		t.Fatal(err)
+	}
+	sent := f.ch.Sent()
+	if len(sent) != 1 || sent[0].To.User != "42" || !strings.Contains(sent[0].Text(), "Memory consolidated") {
+		t.Fatalf("sent = %+v", sent)
+	}
+	if err := f.svc.NotifyPrincipal(ctx, "nobody", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.ch.Sent()) != 1 {
+		t.Fatal("an unknown principal was told something")
 	}
 }

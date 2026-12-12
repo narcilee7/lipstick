@@ -353,3 +353,23 @@ connectors:
 		}
 	}
 }
+
+func TestBudgetIsACeiling(t *testing.T) {
+	def, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nbudget:\n  session_tokens: 100\n  daily_tokens: 1000\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Budget == nil || def.Budget.SessionTokens != 100 || def.Budget.DailyTokens != 1000 {
+		t.Fatalf("budget = %+v", def.Budget)
+	}
+	plain, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == plain.Digest() {
+		t.Fatal("digest ignored the budget")
+	}
+	if _, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nbudget:\n  session_tokens: -1\n")); err == nil {
+		t.Fatal("a negative budget was accepted")
+	}
+}

@@ -93,6 +93,13 @@ type Config struct {
 	// OnError observes background failures that cannot be returned to a
 	// caller (pump errors, a failed event-log append). Defaults to a no-op.
 	OnError func(error)
+	// SessionTokenLimit and DailyTokenLimit stop a run once cumulative
+	// input plus output tokens pass the ceiling. Zero leaves that ceiling
+	// off. AddDaily folds one charge into the UTC day's total and returns
+	// the new total; a daily ceiling with a nil adder is itself a stop.
+	SessionTokenLimit int
+	DailyTokenLimit   int
+	AddDaily          func(tokens int) (int, error)
 }
 
 // TurnRecorder observes completed turns. Implementations live outside host

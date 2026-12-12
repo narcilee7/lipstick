@@ -5,6 +5,7 @@ package main
 // session's events become replies and approval prompts.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/signal"
@@ -17,13 +18,15 @@ import (
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/serve"
 	"github.com/lipstick-dev/lipstick/channel"
 	"github.com/lipstick-dev/lipstick/channel/feishu"
+	"github.com/lipstick-dev/lipstick/channel/slack"
 	"github.com/lipstick-dev/lipstick/channel/telegram"
 	"github.com/lipstick-dev/lipstick/compose"
+	"github.com/lipstick-dev/lipstick/credential"
 )
 
 func newServeCmd() *cobra.Command {
 	var (
-		agentDir    string
+		agentDirs   []string
 		harnessName string
 		binary      string
 		stateDir    string
@@ -36,6 +39,8 @@ func newServeCmd() *cobra.Command {
 		dreamEvery  time.Duration
 		httpAddr    string
 		httpToken   string
+		slackBot    string
+		slackApp    string
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -48,12 +53,18 @@ func newServeCmd() *cobra.Command {
 			"pairing can be approved.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			channelList, err := buildChannels(telegramTok, feishuID, feishuSec)
+			if len(agentDirs) == 0 {
+				return errors.New("--agent is required")
+			}
+			if err := expandSecretFlags(stateDir, &telegramTok, &feishuID, &feishuSec, &httpToken, &slackBot, &slackApp); err != nil {
+				return err
+			}
+			channelList, err := buildChannels(telegramTok, feishuID, feishuSec, slackBot, slackApp)
 			if err != nil {
 				return err
 			}
-			if len(channelList) == 0 {
-				return errors.New("at least one channel is required (--telegram-token or --feishu-app-id/--feishu-app-secret)")
+			if len(channelList) == 0 && httpAddr == "" {
+				return errors.New("at least one channel or --http-addr is required")
 			}
 			ownerID, err := parseOwner(owner)
 			if err != nil {
@@ -65,13 +76,14 @@ func newServeCmd() *cobra.Command {
 
 			return serve.Run(ctx, serve.Config{
 				Options: compose.Options{
-					AgentDir:  agentDir,
+					AgentDir:  agentDirs[0],
 					Harness:   harnessName,
 					Binary:    binary,
 					StateDir:  stateDir,
 					Workspace: workspace,
 					Version:   version,
 				},
+				Agents:          agentDirs[1:],
 				Channels:        channelList,
 				OwnerIdentity:   ownerID,
 				ApprovalTimeout: approvalTTL,
@@ -82,24 +94,25 @@ func newServeCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&agentDir, "agent", "", "agent definition directory (required)")
+	cmd.Flags().StringArrayVar(&agentDirs, "agent", nil, "agent directory; repeat to host another named instance")
 	cmd.Flags().StringVar(&harnessName, "harness", "", "override the definition's harness")
 	cmd.Flags().StringVar(&binary, "binary", "", "harness binary path")
 	cmd.Flags().StringVar(&stateDir, "state", "", "state directory (default $LIPSTICK_STATE or ~/.lipstick)")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "override the workspace directory")
-	cmd.Flags().StringVar(&telegramTok, "telegram-token", "", "Telegram bot token")
-	cmd.Flags().StringVar(&feishuID, "feishu-app-id", "", "Feishu app id")
-	cmd.Flags().StringVar(&feishuSec, "feishu-app-secret", "", "Feishu app secret")
+	cmd.Flags().StringVar(&telegramTok, "telegram-token", "", "Telegram bot token, or ${secret:name}")
+	cmd.Flags().StringVar(&feishuID, "feishu-app-id", "", "Feishu app id, or ${secret:name}")
+	cmd.Flags().StringVar(&feishuSec, "feishu-app-secret", "", "Feishu app secret, or ${secret:name}")
 	cmd.Flags().StringVar(&owner, "owner", "", "owner handle to pre-bind, e.g. telegram:12345 or feishu:ou_xxx")
 	cmd.Flags().DurationVar(&approvalTTL, "approval-timeout", 10*time.Minute, "how long an approval may sit unanswered")
 	cmd.Flags().DurationVar(&dreamEvery, "dream-every", 0, "consolidate memory on this interval (0 disables)")
 	cmd.Flags().StringVar(&httpAddr, "http-addr", "", "serve the HTTP/SSE face on this address (e.g. 127.0.0.1:7777)")
-	cmd.Flags().StringVar(&httpToken, "http-token", "", "bearer token for the HTTP face; required beyond loopback")
-	_ = cmd.MarkFlagRequired("agent")
+	cmd.Flags().StringVar(&httpToken, "http-token", "", "bearer token for the HTTP face; required beyond loopback, or ${secret:name}")
+	cmd.Flags().StringVar(&slackBot, "slack-bot-token", "", "Slack bot token, or ${secret:name}")
+	cmd.Flags().StringVar(&slackApp, "slack-app-token", "", "Slack app-level token for socket mode, or ${secret:name}")
 	return cmd
 }
 
-func buildChannels(telegramToken, feishuAppID, feishuAppSecret string) ([]channel.Channel, error) {
+func buildChannels(telegramToken, feishuAppID, feishuAppSecret, slackBot, slackApp string) ([]channel.Channel, error) {
 	var out []channel.Channel
 	if telegramToken != "" {
 		ch, err := telegram.New(telegram.Options{Token: telegramToken})
@@ -118,7 +131,48 @@ func buildChannels(telegramToken, feishuAppID, feishuAppSecret string) ([]channe
 		}
 		out = append(out, ch)
 	}
+	if slackBot != "" || slackApp != "" {
+		if slackBot == "" || slackApp == "" {
+			return nil, errors.New("slack needs both --slack-bot-token and --slack-app-token")
+		}
+		ch, err := slack.New(slack.Options{BotToken: slackBot, AppToken: slackApp})
+		if err != nil {
+			return nil, fmt.Errorf("slack: %w", err)
+		}
+		out = append(out, ch)
+	}
 	return out, nil
+}
+
+// expandSecretFlags resolves ${secret:name} in daemon credentials. Plain
+// values are left alone, so a deployment that still passes the token on the
+// command line keeps working. The value never stays in the flag after this.
+func expandSecretFlags(stateDir string, values ...*string) error {
+	need := false
+	for _, v := range values {
+		if v != nil && strings.Contains(*v, "${secret:") {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return nil
+	}
+	store, err := credential.Open(stateDir)
+	if err != nil {
+		return err
+	}
+	for _, v := range values {
+		if v == nil || !strings.Contains(*v, "${secret:") {
+			continue
+		}
+		resolved, err := credential.Resolve(context.Background(), *v, store)
+		if err != nil {
+			return err
+		}
+		*v = resolved
+	}
+	return nil
 }
 
 // parseOwner accepts "<channel>:<user>", where the channel is a known adapter
@@ -133,7 +187,7 @@ func parseOwner(s string) (channel.Identity, error) {
 		return channel.Identity{}, fmt.Errorf("--owner must be <channel>:<user> (got %q)", s)
 	}
 	switch parts[0] {
-	case channel.NameTelegram, channel.NameFeishu, channel.NameTerminal:
+	case channel.NameTelegram, channel.NameFeishu, channel.NameTerminal, channel.NameSlack:
 	default:
 		return channel.Identity{}, fmt.Errorf("--owner channel %q is not a known channel", parts[0])
 	}

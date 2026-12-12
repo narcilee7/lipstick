@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/lipstick-dev/lipstick/channel"
@@ -69,13 +70,16 @@ type Config struct {
 	HTTPAddr string
 	// HTTPToken is the bearer token required when bound beyond loopback.
 	HTTPToken string
+	// Agents are additional definition directories hosted by this process.
+	// The owner addresses one with "@name ..." or "handoff <name> <note>".
+	Agents []string
 }
 
 // Run serves until ctx is canceled. Every session it started is closed (which
 // captures memory) before returning.
 func Run(ctx context.Context, cfg Config) error {
-	if len(cfg.Channels) == 0 {
-		return errors.New("serve: at least one channel is required")
+	if len(cfg.Channels) == 0 && cfg.HTTPAddr == "" {
+		return errors.New("serve: at least one channel or an HTTP address is required")
 	}
 	notify := cfg.Notify
 	if notify == nil {
@@ -140,19 +144,44 @@ func Run(ctx context.Context, cfg Config) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	sessions := newManager(runCtx, base, db)
+	running := map[string]*manager{proj.Definition.Name: sessions}
+	for _, dir := range cfg.Agents {
+		extra, _, name, err := startInstance(runCtx, base, db, stateDir, dir)
+		if err != nil {
+			return err
+		}
+		if _, taken := running[name]; taken {
+			return fmt.Errorf("serve: two agents are named %q", name)
+		}
+		running[name] = extra
+	}
+	sink := gateway.Sink(sessions)
+	approver := gateway.Approver(sessions)
+	phase := sessions.Phase
+	if len(running) > 1 {
+		fleet := &fleet{primary: proj.Definition.Name, running: running}
+		sink = fleet
+		approver = fleet
+		phase = fleet.phase
+	}
 	gw, err := gateway.New(gateway.Config{
 		AgentInstanceID: proj.Definition.Name,
 		Registry:        db.Store(),
 		Events:          db.EventLog(),
-		Sink:            sessions,
-		Approver:        sessions,
+		Sink:            sink,
+		Approver:        approver,
 		Guard:           guard,
 		ApprovalTimeout: cfg.ApprovalTimeout,
+		Memory:          ownerMemory{store: memStore},
+		Phase:           phase,
+		Handoff:         inboxHandoff(stateDir, running),
 	})
 	if err != nil {
 		return err
 	}
-	sessions.dispatch = gw.DispatchEvent
+	for _, m := range running {
+		m.dispatch = gw.DispatchEvent
+	}
 
 	names := make([]string, 0, len(cfg.Channels))
 	for _, ch := range cfg.Channels {
@@ -161,7 +190,14 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		names = append(names, ch.Info().Name)
 	}
-	fmt.Fprintf(notify, "serve: agent %q on %v\n", proj.Definition.Name, names)
+	if len(names) == 0 {
+		fmt.Fprintf(notify, "serve: agent %q on http only\n", proj.Definition.Name)
+	} else {
+		fmt.Fprintf(notify, "serve: agent %q on %v\n", proj.Definition.Name, names)
+	}
+	if err := announceBack(ctx, db.Store(), gw, owner, proj.Definition.Name); err != nil {
+		fmt.Fprintf(notify, "serve: announce: %v\n", err)
+	}
 
 	dreamCtx, stopDream := context.WithCancel(ctx)
 	dreamDone := make(chan struct{})
@@ -172,7 +208,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		go func() {
 			defer close(dreamDone)
-			dreamLoop(dreamCtx, memStore, dreamer, cfg.DreamEvery, notify)
+			dreamLoop(dreamCtx, memStore, dreamer, cfg.DreamEvery, notify, func(ctx context.Context, text string) error {
+				return gw.NotifyPrincipal(ctx, owner, text)
+			})
 		}()
 	} else {
 		close(dreamDone)
@@ -209,6 +247,9 @@ func Run(ctx context.Context, cfg Config) error {
 			Approver:  sessions,
 			Subscribe: sessions.Subscribe,
 			Token:     cfg.HTTPToken,
+			Memory:    ownerMemory{store: memStore},
+			Status:    gw.Activity,
+			Agents:    namesOf(running),
 		})
 		if aerr != nil {
 			stopSweep()
@@ -231,7 +272,13 @@ func Run(ctx context.Context, cfg Config) error {
 		close(httpDone)
 	}
 
-	serveErr := gw.Serve(runCtx)
+	var serveErr error
+	if len(cfg.Channels) == 0 {
+		<-ctx.Done()
+		serveErr = ctx.Err()
+	} else {
+		serveErr = gw.Serve(runCtx)
+	}
 	cancelRun()
 	if httpErr := <-httpDone; httpErr != nil && serveErr == nil {
 		serveErr = httpErr
@@ -240,12 +287,29 @@ func Run(ctx context.Context, cfg Config) error {
 	<-sweepDone
 	stopDream()
 	<-dreamDone
-	sessions.Close(context.Background())
+	for _, m := range running {
+		m.Close(context.Background())
+	}
 
 	if serveErr != nil && !errors.Is(serveErr, context.Canceled) {
 		return serveErr
 	}
 	return nil
+}
+
+// announceBack tells the owner the process is up again. A previous run's
+// sessions are named so a kill-and-restart is visible on the phone, not only
+// in the operator log.
+func announceBack(ctx context.Context, registry storage.Store, gw *gateway.Service, principal, agent string) error {
+	recs, err := registry.Sessions().ListByInstance(ctx, agent)
+	if err != nil {
+		return err
+	}
+	msg := "Back."
+	if n := len(recs); n > 0 {
+		msg = fmt.Sprintf("Back. %d session(s) from before are still here.", n)
+	}
+	return gw.NotifyPrincipal(ctx, principal, msg)
 }
 
 // bindOwner makes the operator-declared owner reachable before any pairing can
@@ -267,7 +331,11 @@ func bindOwner(ctx context.Context, registry storage.Store, principal string, id
 
 // dreamLoop runs one consolidation pass per tick. Failures are reported and
 // skipped: dreaming is off the critical path by definition.
-func dreamLoop(ctx context.Context, store *memory.Store, dreamer memory.Dreamer, every time.Duration, notify io.Writer) {
+//
+// tell, when set, is how a pass that changed memory speaks first. The owner
+// is not in a turn, so this is a push, not a reply. Skipped and unchanged
+// passes stay quiet.
+func dreamLoop(ctx context.Context, store *memory.Store, dreamer memory.Dreamer, every time.Duration, notify io.Writer, tell func(context.Context, string) error) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -287,7 +355,30 @@ func dreamLoop(ctx context.Context, store *memory.Store, dreamer memory.Dreamer,
 				fmt.Fprintf(notify, "dream: skipped (%s)\n", res.Reason)
 			case res.Changed:
 				fmt.Fprintf(notify, "dream: consolidated (curated=%v facts=%d)\n", res.Curated, res.Facts)
+				if tell == nil {
+					continue
+				}
+				if err := tell(ctx, dreamNotice(res)); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(notify, "dream: notify owner: %v\n", err)
+				}
 			}
 		}
 	}
+}
+
+// dreamNotice is the one line the owner hears. A written summary is the
+// dreamer's own words; otherwise the fact of consolidation is enough.
+func dreamNotice(res memory.DreamResult) string {
+	if text := strings.TrimSpace(res.Notice); text != "" {
+		return "Memory: " + oneLine(text, 400)
+	}
+	return "Memory consolidated."
+}
+
+func oneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if max > 0 && len(s) > max {
+		return s[:max] + "…"
+	}
+	return s
 }

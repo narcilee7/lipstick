@@ -227,6 +227,60 @@ func TestEventReplayAndSSE(t *testing.T) {
 	}
 }
 
+type memCtl struct {
+	text string
+	n    int
+}
+
+func (m *memCtl) Read(context.Context) (string, error) { return m.text, nil }
+func (m *memCtl) Correct(_ context.Context, text string) error {
+	m.text = text
+	return nil
+}
+func (m *memCtl) Forget(_ context.Context, query string) (int, error) {
+	if strings.Contains(m.text, query) {
+		m.text = ""
+		m.n = 1
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func TestHTTPMemoryReadCorrectForget(t *testing.T) {
+	mem := &memCtl{text: "swordfish"}
+	f := newFixture(t, "")
+	srv, err := httpapi.New(httpapi.Config{
+		Store: f.store, EventLog: f.events, Sink: f.sink, Approver: f.approver, Memory: mem,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/memory", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "swordfish") {
+		t.Fatalf("get %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPut, "/api/memory", strings.NewReader(`{"text":"likes tea"}`))
+	req.RemoteAddr = "127.0.0.1:1"
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || mem.text != "likes tea" {
+		t.Fatalf("put %d text=%q", rec.Code, mem.text)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/memory/forget", strings.NewReader(`{"contains":"tea"}`))
+	req.RemoteAddr = "127.0.0.1:1"
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || mem.n != 1 || mem.text != "" {
+		t.Fatalf("forget %d body=%s text=%q n=%d", rec.Code, rec.Body.String(), mem.text, mem.n)
+	}
+}
+
 func readSSEData(t *testing.T, r *bufio.Reader) string {
 	t.Helper()
 	deadline := time.After(5 * time.Second)

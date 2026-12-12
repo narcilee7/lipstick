@@ -126,6 +126,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 			return nil, err
 		}
 	}
+	// An OAuth document in the store refreshes before the value is injected.
+	// A plain string is returned unchanged.
+	secrets = credential.WithOAuth(secrets, nil)
 	agentEnv, err := credential.ResolveMap(ctx, p.Def.Env, secrets)
 	if err != nil {
 		return nil, fmt.Errorf("agent env: %w", err)
@@ -165,6 +168,11 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Model:     p.Def.Model,
 		Wrap:      setup.wrap,
 		Assembler: assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget),
+	}
+	if p.Def.Budget != nil {
+		cfg.SessionTokenLimit = p.Def.Budget.SessionTokens
+		cfg.DailyTokenLimit = p.Def.Budget.DailyTokens
+		cfg.AddDaily = dailyAdder(p.StateDir, p.Def.Name)
 	}
 	if !opts.NoRecord {
 		cfg.Recorder = memory.NewRecorder(memStore)
@@ -292,6 +300,12 @@ func StartNew(ctx context.Context, opts Options) (*Session, error) {
 	}
 	return Start(ctx, p, opts)
 }
+
+// Busy reports whether a turn is running.
+func (s *Session) Busy() bool { return s.sess.Busy() }
+
+// Queued reports how many turns are waiting behind the active one.
+func (s *Session) Queued() int { return s.sess.Queued() }
 
 // Submit sends one user turn to the session. Interactive surfaces call this
 // for every message; a batch run called it once at Start.

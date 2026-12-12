@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/lipstick-dev/lipstick/sandbox"
+	"github.com/lipstick-dev/lipstick/sandbox/egress"
 )
 
 type bwrapPlatform struct {
@@ -42,29 +43,47 @@ func (p *bwrapPlatform) info() sandbox.BackendInfo {
 		Enforcement: sandbox.EnforcementHost,
 		Version:     "1",
 		Caps: sandbox.Capabilities{
-			ReadOnlyFS:       true,
-			WorkspaceWrite:   true,
-			FullAccess:       true,
-			NetworkOff:       true,
+			ReadOnlyFS:     true,
+			WorkspaceWrite: true,
+			FullAccess:     true,
+			NetworkOff:     true,
+			// Domain allowlists are applied by the egress proxy wrap starts.
+			// The flag stays false: bubblewrap cannot stop a process from
+			// ignoring that proxy.
 			NetworkAllowlist: false,
 		},
 	}
 }
 
 func (p *bwrapPlatform) wrap(policy sandbox.Policy, workDir string, cmd sandbox.Command) (*sandbox.Wrapped, error) {
+	cleanup := func() {}
+	env := append([]string{}, cmd.Env...)
+	if policy.Network == sandbox.NetworkAllowlist {
+		proxy, err := egress.Start("127.0.0.1:0", policy.Allowlist)
+		if err != nil {
+			return nil, err
+		}
+		cleanup = func() { _ = proxy.Close() }
+		env = append(env, proxy.Env()...)
+		// bubblewrap has no per-host filter. The process is given the
+		// proxy and a shared network; the proxy refuses other hosts.
+		policy.Network = sandbox.NetworkOn
+		policy.Allowlist = nil
+	}
 	args, err := BuildBwrapArgs(policy, workDir, !p.opts.NoTemp)
 	if err != nil {
+		cleanup()
 		return nil, err
 	}
 	args = append(args, "--", cmd.Path)
 	args = append(args, cmd.Args...)
 	out := exec.Command(p.binary, args...)
 	out.Dir = cmd.Dir
-	out.Env = cmd.Env
+	out.Env = env
 	out.Stdin = cmd.Stdin
 	out.Stdout = cmd.Stdout
 	out.Stderr = cmd.Stderr
-	return &sandbox.Wrapped{Cmd: out, Cleanup: func() {}}, nil
+	return &sandbox.Wrapped{Cmd: out, Cleanup: cleanup}, nil
 }
 
 func isWSL() bool {

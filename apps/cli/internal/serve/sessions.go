@@ -84,6 +84,32 @@ func (h *hub) publish(sessionID string, ev protocol.Event) {
 	}
 }
 
+// Phase reports working while a turn is running or still starting, and idle
+// when the conversation is open but waiting.
+func (m *manager) Phase(sessionID string) string {
+	if m == nil {
+		return "idle"
+	}
+	m.mu.Lock()
+	e, ok := m.entries[sessionID]
+	m.mu.Unlock()
+	if !ok {
+		return "idle"
+	}
+	select {
+	case <-e.ready:
+	default:
+		return "working"
+	}
+	if e.err != nil || e.sess == nil {
+		return "idle"
+	}
+	if e.sess.Busy() || e.sess.Queued() > 0 {
+		return "working"
+	}
+	return "idle"
+}
+
 // Subscribe implements httpapi's live source.
 func (m *manager) Subscribe(sessionID string) (<-chan protocol.Event, func(), error) {
 	ch, release := m.hub.subscribe(sessionID)

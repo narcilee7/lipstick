@@ -28,8 +28,11 @@ type Session struct {
 	busy  bool
 	queue []queuedTurn
 	// lastInputTokens is the prompt size the engine reported most recently
-	// (usage event). It is observation for context assembly, not a budget.
+	// (usage event). spent is the cumulative input plus output of this
+	// session, the number the session ceiling compares against.
 	lastInputTokens int
+	spent           int
+	budgetHit       bool
 	handle          harness.RunHandle
 	closed          bool
 	// history is the bounded durable prefix of the session, kept in memory
@@ -212,10 +215,21 @@ func (s *Session) pump(h harness.RunHandle, runID, turnID, prompt string, assemb
 			ev.RunID = runID
 		}
 		if ev.Type == protocol.EventUsage {
-			if p, ok := protocol.PayloadAs[protocol.UsagePayload](ev); ok && p.InputTokens > 0 {
-				s.mu.Lock()
-				s.lastInputTokens = p.InputTokens
-				s.mu.Unlock()
+			if p, ok := protocol.PayloadAs[protocol.UsagePayload](ev); ok {
+				if p.InputTokens > 0 {
+					s.mu.Lock()
+					s.lastInputTokens = p.InputTokens
+					s.mu.Unlock()
+				}
+				if reason, over := s.charge(p.InputTokens + p.OutputTokens); over {
+					s.host.publish(protocol.Event{
+						SessionID: s.id,
+						Type:      protocol.EventError,
+						TurnID:    turnID,
+						Payload:   protocol.ErrorPayload{Message: reason},
+					})
+					_ = s.Interrupt(s.ctx)
+				}
 			}
 		}
 		if ev.Type == protocol.EventApprovalResolved && ev.CausedBy == "" {
@@ -318,6 +332,61 @@ func (s *Session) Interrupt(ctx context.Context) error {
 		return handle.Cancel(ctx)
 	}
 	return nil
+}
+
+// charge adds one usage report to the session and, when a ceiling is set,
+// to the daily ledger. The second return is true only the first time a
+// ceiling is crossed, so a noisy engine does not interrupt on every later
+// token.
+func (s *Session) charge(tokens int) (string, bool) {
+	if tokens <= 0 || s.host == nil {
+		return "", false
+	}
+	limitS := s.host.cfg.SessionTokenLimit
+	limitD := s.host.cfg.DailyTokenLimit
+	if limitS <= 0 && limitD <= 0 {
+		return "", false
+	}
+	s.mu.Lock()
+	if s.budgetHit {
+		s.mu.Unlock()
+		return "", false
+	}
+	s.spent += tokens
+	spent := s.spent
+	s.mu.Unlock()
+
+	if limitD > 0 && s.host.cfg.AddDaily == nil {
+		s.markBudget()
+		return "budget: daily token limit is set but no ledger is wired", true
+	}
+	var daily int
+	if limitD > 0 {
+		total, err := s.host.cfg.AddDaily(tokens)
+		if err != nil {
+			s.markBudget()
+			if s.host.cfg.OnError != nil {
+				s.host.cfg.OnError(fmt.Errorf("host: daily budget: %w", err))
+			}
+			return "budget: daily total could not be recorded", true
+		}
+		daily = total
+	}
+	if limitS > 0 && spent > limitS {
+		s.markBudget()
+		return fmt.Sprintf("budget: session token limit reached (%d > %d)", spent, limitS), true
+	}
+	if limitD > 0 && daily > limitD {
+		s.markBudget()
+		return fmt.Sprintf("budget: daily token limit reached (%d > %d)", daily, limitD), true
+	}
+	return "", false
+}
+
+func (s *Session) markBudget() {
+	s.mu.Lock()
+	s.budgetHit = true
+	s.mu.Unlock()
 }
 
 func (s *Session) close(ctx context.Context) error {

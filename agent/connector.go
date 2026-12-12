@@ -5,6 +5,14 @@ import (
 	"strings"
 )
 
+// Budget is a token ceiling. SessionTokens bounds one session's cumulative
+// input plus output. DailyTokens bounds the same sum across sessions of this
+// agent for one UTC day. Zero means that ceiling is off.
+type Budget struct {
+	SessionTokens int `yaml:"session_tokens,omitempty" json:"session_tokens,omitempty"`
+	DailyTokens   int `yaml:"daily_tokens,omitempty" json:"daily_tokens,omitempty"`
+}
+
 // Connector is one system the agent is signed into.
 //
 // The name is the identity and the tool prefix: a server that exposes
