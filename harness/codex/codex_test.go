@@ -300,3 +300,33 @@ func TestResume(t *testing.T) {
 		t.Fatalf("ref = %+v", ref)
 	}
 }
+
+// Codex binds a workspace per thread, so a session's workspace must reach
+// thread/start even though the app-server process is shared.
+func TestNewSessionUsesSessionWorkspace(t *testing.T) {
+	rt, srv := newFakeServer(t, nil)
+	ctx := context.Background()
+
+	done := make(chan error, 1)
+	go func() { done <- rt.handshake(ctx) }()
+	initReq := srv.expectRequest(t, "initialize")
+	srv.respond(t, initReq, json.RawMessage(`{"userAgent":"codex"}`))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	sessCh := make(chan error, 1)
+	go func() {
+		_, err := rt.NewSession(ctx, harness.SessionSpec{ID: "s1", WorkDir: "/tmp/agent-world"})
+		sessCh <- err
+	}()
+	req := srv.expectRequest(t, "thread/start")
+	params, _ := req["params"].(map[string]any)
+	if params["cwd"] != "/tmp/agent-world" {
+		t.Fatalf("thread/start cwd = %v, want the session workspace", params["cwd"])
+	}
+	srv.respond(t, req, json.RawMessage(`{"thread":{"id":"thr_1"}}`))
+	if err := <-sessCh; err != nil {
+		t.Fatal(err)
+	}
+}

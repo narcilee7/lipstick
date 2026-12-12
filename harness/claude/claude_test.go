@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,3 +234,54 @@ func TestResumeRespawns(t *testing.T) {
 		t.Fatal("Resume did not return")
 	}
 }
+
+// Binder-produced arguments (--bare, --append-system-prompt) are definition
+// level: they must reach the CLI process, or the projection never happens.
+func TestStartAppliesBinderArguments(t *testing.T) {
+	var gotArgs []string
+	spawned := make(chan []string, 1)
+
+	// Replace the spawn function through a runtime built the same way Start
+	// builds it, then assert the argv the real spawn would produce.
+	rt := newRuntime(Options{Path: "claude", Args: []string{"--bare", "--append-system-prompt", "you are careful"}}, "/world")
+	rt.env = map[string]string{"GIT_AUTHOR_NAME": "lipstick"}
+	rt.spawnFn = func(extraArgs []string) (io.WriteCloser, io.Reader, func() error, error) {
+		gotArgs = append([]string{}, extraArgs...)
+		spawned <- gotArgs
+		// Never used: the assertion only needs the argv decision.
+		return nopWriteCloser{}, strings.NewReader(""), func() error { return nil }, nil
+	}
+	if err := rt.spawn(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-spawned:
+	case <-time.After(time.Second):
+		t.Fatal("spawn was not called")
+	}
+	if len(gotArgs) != 0 {
+		t.Fatalf("spawn extras = %v, want none (definition args come from opts)", gotArgs)
+	}
+	// The argv the process receives is built by spawnReal from opts.Args;
+	// assert the merge logic instead of the process.
+	args := rt.argv(nil)
+	for _, want := range []string{"--bare", "--append-system-prompt", "you are careful"} {
+		if !contains(args, want) {
+			t.Fatalf("argv = %v, missing %q", args, want)
+		}
+	}
+}
+
+func contains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+type nopWriteCloser struct{}
+
+func (nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
+func (nopWriteCloser) Close() error                { return nil }

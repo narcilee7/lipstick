@@ -15,6 +15,7 @@ import (
 type runtime struct {
 	opts Options
 	cwd  string
+	env  map[string]string
 
 	// spawnFn is replaceable in tests; production spawns the real CLI.
 	// It returns the process's stdin, stdout, and a wait function.
@@ -41,14 +42,20 @@ func newRuntime(opts Options, cwd string) *runtime {
 	return rt
 }
 
-func (r *runtime) spawnReal(extraArgs []string) (io.WriteCloser, io.Reader, func() error, error) {
+// argv builds the CLI command line: the fixed stream-json flags, then the
+// per-spawn extras (resume), then the definition-level arguments from the
+// resource binder.
+func (r *runtime) argv(extraArgs []string) []string {
 	args := append([]string{
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
 	}, extraArgs...)
-	args = append(args, r.opts.Args...)
-	proc, err := process.Start(process.Spec{Path: r.opts.Path, Args: args, Dir: r.cwd})
+	return append(args, r.opts.Args...)
+}
+
+func (r *runtime) spawnReal(extraArgs []string) (io.WriteCloser, io.Reader, func() error, error) {
+	proc, err := process.Start(process.Spec{Path: r.opts.Path, Args: r.argv(extraArgs), Dir: r.cwd, Env: harness.EnvList(r.env)})
 	if err != nil {
 		return nil, nil, nil, err
 	}

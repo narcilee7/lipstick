@@ -55,6 +55,10 @@ type Config struct {
 	WorkDir string
 	// Env is passed to the harness runtime.
 	Env map[string]string
+	// Args are definition-level engine arguments from the resource binder
+	// (--bare, --append-system-prompt, ...). Session-specific arguments live in
+	// SessionSpec for engines that spawn per session.
+	Args []string
 	// MaxQueue is the per-session backlog for turns submitted while a run is
 	// active. Defaults to 8.
 	MaxQueue int
@@ -133,7 +137,7 @@ func (h *Host) Start(ctx context.Context) error {
 	provider := h.cfg.Provider
 	h.mu.Unlock()
 
-	rt, err := provider.Start(ctx, harness.RuntimeSpec{WorkDir: h.cfg.WorkDir, Env: h.cfg.Env})
+	rt, err := provider.Start(ctx, harness.RuntimeSpec{WorkDir: h.cfg.WorkDir, Env: h.cfg.Env, Args: h.cfg.Args})
 	if err != nil {
 		return fmt.Errorf("host: start harness: %w", err)
 	}

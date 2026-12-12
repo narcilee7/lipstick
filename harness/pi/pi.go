@@ -13,16 +13,19 @@ import (
 // capabilities mirrors the Pi RPC surface as wired in this driver; refined
 // after conformance runs pin a version.
 var capabilities = harness.CapabilitySet{
-	Streaming:          true,
-	SessionResume:      true,
-	SessionFork:        true,
-	Steering:           "queued",
-	CustomTools:        true,
-	SkillInjection:     true,
-	Approval:           "observe", // extension UI interception not yet wired
-	ModelSwitch:        true,
-	Compaction:         true,
-	CustomSystemPrompt: true,
+	Streaming:      true,
+	SessionResume:  true,
+	SessionFork:    true,
+	Steering:       "queued",
+	CustomTools:    true,
+	SkillInjection: true,      // skills are workspace files the agent reads on demand
+	Approval:       "observe", // extension UI interception not yet wired
+	ModelSwitch:    true,
+	Compaction:     true,
+	// No documented RPC mechanism sets the system prompt; the binder injects
+	// persona through AGENTS.md. Claiming true would make the host promise
+	// something this driver cannot keep.
+	CustomSystemPrompt: false,
 }
 
 type Options struct {
@@ -54,10 +57,14 @@ func (p *provider) Info() harness.ProviderInfo {
 
 func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness.Runtime, error) {
 	args := append([]string{"--mode", "rpc", "--no-session"}, p.opts.Args...)
+	// Binder-produced engine arguments are definition-level, so they belong to
+	// the process, not to a session.
+	args = append(args, spec.Args...)
 	proc, err := process.Start(process.Spec{
 		Path: p.opts.Path,
 		Args: args,
 		Dir:  spec.WorkDir,
+		Env:  harness.EnvList(spec.Env),
 	})
 	if err != nil {
 		return nil, err

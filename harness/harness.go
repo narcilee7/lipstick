@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"sort"
 
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -35,6 +36,11 @@ type RuntimeSpec struct {
 	WorkDir string
 	Env     map[string]string
 	Config  map[string]any // driver-specific
+	// Args are definition-level engine arguments produced by the resource
+	// binder (--bare, --append-system-prompt, --model, ...). They belong to
+	// the runtime, not a session: engines that keep one process for many
+	// sessions (Pi, Codex) cannot vary them per session.
+	Args []string
 }
 
 // SessionSpec is what the host asks a driver to open.
@@ -144,4 +150,20 @@ type CompactionResult struct {
 	Summary      string
 	TokensBefore int
 	TokensAfter  int
+}
+
+// EnvList flattens a spec environment into the "K=V" form os/exec wants.
+//
+// Drivers use it when spawning: a definition's env is part of the agent's
+// world, not an implementation detail of one engine.
+func EnvList(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out) // deterministic argv/env for transcripts and tests
+	return out
 }

@@ -64,9 +64,15 @@ func (r *runtime) handshake(ctx context.Context) error {
 
 func (r *runtime) Capabilities() harness.CapabilitySet { return capabilities }
 
-func (r *runtime) NewSession(ctx context.Context, _ harness.SessionSpec) (harness.BoundSession, error) {
+func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (harness.BoundSession, error) {
+	// Codex binds a workspace per thread, so a session can point at its own
+	// directory even though the app-server process is shared.
+	cwd := r.cwd
+	if spec.WorkDir != "" {
+		cwd = spec.WorkDir
+	}
 	var res json.RawMessage
-	if err := r.conn.Call(ctx, "thread/start", map[string]any{"cwd": r.cwd}, &res); err != nil {
+	if err := r.conn.Call(ctx, "thread/start", map[string]any{"cwd": cwd}, &res); err != nil {
 		return nil, err
 	}
 	threadID := threadIDFrom(res)

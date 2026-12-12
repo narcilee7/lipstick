@@ -21,13 +21,14 @@ type Options struct {
 }
 
 var capabilities = harness.CapabilitySet{
-	Streaming:      true,
-	SessionResume:  true,
-	Steering:       "none",    // no mid-run injection; Interrupt only
-	CustomTools:    true,      // MCP servers via harness configuration
-	SkillInjection: true,      // skills are workspace files
-	Approval:       "observe", // permission modes decide; stream shows outcomes
-	Compaction:     false,     // harness-managed, not controllable
+	Streaming:          true,
+	SessionResume:      true,
+	Steering:           "none",    // no mid-run injection; Interrupt only
+	CustomTools:        true,      // MCP servers via harness configuration
+	SkillInjection:     true,      // native: .claude/skills/<name>/SKILL.md
+	CustomSystemPrompt: true,      // --append-system-prompt
+	Approval:           "observe", // permission modes decide; stream shows outcomes
+	Compaction:         false,     // harness-managed, not controllable
 }
 
 func New(opts Options) harness.Provider {
@@ -53,7 +54,11 @@ func (p *provider) Info() harness.ProviderInfo {
 }
 
 func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness.Runtime, error) {
+	// Binder-produced arguments (--bare, --append-system-prompt, ...) are
+	// definition-level and belong to this one process.
+	p.opts.Args = append(p.opts.Args, spec.Args...)
 	rt := newRuntime(p.opts, spec.WorkDir)
+	rt.env = spec.Env
 	if err := rt.spawn(); err != nil {
 		return nil, err
 	}

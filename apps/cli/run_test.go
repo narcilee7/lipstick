@@ -186,6 +186,52 @@ func TestLossReportPrintedForCodex(t *testing.T) {
 	}
 }
 
+// dry-run is the doctor half of the binder: show the projection, touch nothing.
+func TestDryRunPrintsProjectionWithoutRunning(t *testing.T) {
+	dir := definition(t, "claude")
+	state := t.TempDir()
+	var out bytes.Buffer
+	r := runner{Out: &out, Err: &bytes.Buffer{}, In: strings.NewReader("")}
+
+	if _, err := r.run(context.Background(), runInput{
+		AgentDir: dir, StateDir: state, Prompt: "x", DryRun: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{".claude/skills/review/SKILL.md", "--bare", "losses:", "harness:   claude"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("dry-run output missing %q:\n%s", want, text)
+		}
+	}
+	// Nothing ran and nothing was recorded.
+	if _, err := os.Stat(filepath.Join(state, "lipstick.db")); !os.IsNotExist(err) {
+		t.Fatal("dry-run created a database")
+	}
+	if strings.Contains(text, "session:") {
+		t.Fatalf("dry-run reported a session:\n%s", text)
+	}
+}
+
+// The loss report is printed once, not twice, and it names the loss.
+func TestLossReportPrintedOnce(t *testing.T) {
+	dir := definition(t, "codex")
+	state := t.TempDir()
+	var out, errOut bytes.Buffer
+	r := runner{Out: &out, Err: &errOut, In: strings.NewReader("")}
+	if _, err := r.run(context.Background(), runInput{
+		AgentDir: dir, StateDir: state, Prompt: "x", DryRun: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out.String(), "skill/review"); n != 1 {
+		t.Fatalf("report printed %d times in dry-run output:\n%s", n, out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("dry-run wrote to stderr: %s", errOut.String())
+	}
+}
+
 func TestDefinitionDigestIsRecorded(t *testing.T) {
 	dir := definition(t, "fake")
 	state := t.TempDir()

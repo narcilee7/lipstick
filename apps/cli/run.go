@@ -39,6 +39,7 @@ type runInput struct {
 	Workspace string // overrides the definition's workspace
 	Prompt    string
 	NoPersist bool
+	DryRun    bool
 }
 
 // runner carries the streams, which is what makes the CLI testable.
@@ -96,7 +97,11 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	}
 
 	// The report goes to stderr before anything runs: a user choosing an
-	// engine must see what this engine cannot carry.
+	// engine must see what this engine cannot carry. In dry-run it is printed
+	// once, by describe, as part of the projection.
+	if in.DryRun {
+		return "", r.describe(in, workspace, harnessName, snap.Digest, plan)
+	}
 	if !plan.Report.Empty() {
 		fmt.Fprintln(r.Err, plan.Report.String())
 	}
@@ -114,6 +119,10 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	store.AgentInstanceID = def.Name
 	store.WorkDir = workspace
 	store.Env = def.Env
+	// Definition-level engine arguments (--bare, --append-system-prompt, ...)
+	// belong to the harness process: Pi and Codex run one process for every
+	// session, so they cannot vary per session.
+	store.Args = plan.Args
 
 	var db *sqlite.DB
 	if !in.NoPersist {
@@ -174,6 +183,26 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 		return sess.ID(), err
 	}
 	return sess.ID(), nil
+}
+
+// describe prints what a run would do: the files, the argv and the losses. It
+// is the `doctor` half of the binder: a user can inspect an engine's projection
+// without letting it touch anything.
+func (r runner) describe(in runInput, workspace, harnessName, snapshotDigest string, plan binder.Plan) error {
+	fmt.Fprintf(r.Out, "harness:   %s\nworkspace: %s\nsnapshot:  %s\n", harnessName, workspace, snapshotDigest)
+	if len(plan.Args) > 0 {
+		fmt.Fprintf(r.Out, "args:      %s\n", strings.Join(plan.Args, " "))
+	}
+	fmt.Fprintln(r.Out, "files:")
+	for _, f := range plan.Files {
+		fmt.Fprintf(r.Out, "  %s (%d bytes)\n", f.RelPath, len(f.Content))
+	}
+	if plan.Report.Empty() {
+		fmt.Fprintln(r.Out, "losses:    none")
+	} else {
+		fmt.Fprintln(r.Out, plan.Report.String())
+	}
+	return nil
 }
 
 // pump renders the session's event stream until the turn completes, answering
@@ -335,6 +364,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&in.SessionID, "session", "", "resume this session id")
 	cmd.Flags().StringVar(&in.Workspace, "workspace", "", "override the workspace directory")
 	cmd.Flags().BoolVar(&in.NoPersist, "no-persist", false, "do not write sessions or events to disk")
+	cmd.Flags().BoolVar(&in.DryRun, "dry-run", false, "print the projection (files, args, losses) and exit")
 	_ = cmd.MarkFlagRequired("agent")
 	return cmd
 }

@@ -57,11 +57,15 @@ func (p *provider) Info() harness.ProviderInfo {
 }
 
 func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness.Runtime, error) {
+	// Binder-produced arguments are definition-level, so they belong to the
+	// app-server process rather than to one thread.
 	args := append([]string{"app-server"}, p.opts.Args...)
+	args = append(args, spec.Args...)
 	proc, err := process.Start(process.Spec{
 		Path: p.opts.Path,
 		Args: args,
 		Dir:  spec.WorkDir,
+		Env:  harness.EnvList(spec.Env),
 	})
 	if err != nil {
 		return nil, err
