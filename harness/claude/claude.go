@@ -57,6 +57,11 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	// Binder-produced arguments (--bare, --append-system-prompt, ...) are
 	// definition-level and belong to this one process.
 	p.opts.Args = append(p.opts.Args, spec.Args...)
+	if spec.Model != "" {
+		// Engine-level model preference; lipstick only tells the engine what
+		// to run, it never proxies the traffic (ADR-0004).
+		p.opts.Args = append(p.opts.Args, "--model", spec.Model)
+	}
 	rt := newRuntime(p.opts, spec.WorkDir)
 	rt.env = spec.Env
 	if err := rt.spawn(); err != nil {

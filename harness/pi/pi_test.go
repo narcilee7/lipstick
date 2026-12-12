@@ -40,7 +40,7 @@ func TestPromptRun(t *testing.T) {
 		[]byte(`{"type":"agent_end"}`),
 		[]byte(`{"type":"agent_settled"}`),
 	}
-	player := transcript.NewPlayer(stdoutScript)
+	player := transcript.NewPlayer(stdoutScript).WithLinger(50 * time.Millisecond)
 	stdout, playbackDone := player.Reader()
 
 	cmds := transcript.NewRecorder(io.Discard)
@@ -71,9 +71,16 @@ func TestPromptRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []protocol.EventType{protocol.EventTextDelta, protocol.EventTurnCompleted}
-	if len(types) != len(want) || types[0] != want[0] || types[1] != want[1] {
+	// Every run opens with a system_init snapshot (contract), even though Pi
+	// has no init frame of its own: the driver synthesizes it.
+	want := []protocol.EventType{protocol.EventSystemInit, protocol.EventTextDelta, protocol.EventTurnCompleted}
+	if len(types) != len(want) {
 		t.Fatalf("events = %v, want %v", types, want)
+	}
+	for i := range want {
+		if types[i] != want[i] {
+			t.Fatalf("events = %v, want %v", types, want)
+		}
 	}
 
 	lines := cmds.Lines()
@@ -93,7 +100,7 @@ func TestDispositionHandled(t *testing.T) {
 	stdoutScript := [][]byte{
 		[]byte(`{"id":"lip-1","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}`),
 	}
-	player := transcript.NewPlayer(stdoutScript)
+	player := transcript.NewPlayer(stdoutScript).WithLinger(50 * time.Millisecond)
 	stdout, playbackDone := player.Reader()
 	defer awaitPlayback(t, playbackDone)
 

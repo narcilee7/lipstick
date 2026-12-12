@@ -36,6 +36,19 @@ const (
 	ApprovalsAllow ApprovalsMode = "allow"
 )
 
+// Isolation modes.
+const (
+	// IsolationAmbient (default) lets the engine load its own configuration:
+	// user-level instructions, hooks, plugins, and keychain/OAuth auth. The
+	// agent sees the world its owner already set up.
+	IsolationAmbient = "ambient"
+	// IsolationStrict turns the engine's ambient discovery off (Claude Code's
+	// --bare) so only what the binder injects is present. The cost is real:
+	// CLAUDE.md auto-discovery stops too, and auth is restricted to
+	// ANTHROPIC_API_KEY / apiKeyHelper.
+	IsolationStrict = "strict"
+)
+
 // Definition is one agent.
 type Definition struct {
 	// Name identifies the agent across sessions and harnesses.
@@ -53,6 +66,9 @@ type Definition struct {
 	Env map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 	// Approvals is the default boundary for this agent.
 	Approvals ApprovalsMode `yaml:"approvals,omitempty" json:"approvals,omitempty"`
+	// Isolation trades the engine's ambient configuration against
+	// determinism. See IsolationAmbient / IsolationStrict.
+	Isolation string `yaml:"isolation,omitempty" json:"isolation,omitempty"`
 
 	// Dir is where the definition was loaded from. Not serialized: it is
 	// provenance, and it is what resources/ and the binder read.
@@ -123,12 +139,25 @@ func (d Definition) Validate() error {
 	default:
 		return fmt.Errorf("agent: unknown approvals mode %q (want ask, deny or allow)", d.Approvals)
 	}
+	switch d.Isolation {
+	case "", IsolationAmbient, IsolationStrict:
+	default:
+		return fmt.Errorf("agent: unknown isolation %q (want ambient or strict)", d.Isolation)
+	}
 	for k := range d.Env {
 		if k == "" || strings.Contains(k, "=") {
 			return fmt.Errorf("agent: invalid env name %q", k)
 		}
 	}
 	return nil
+}
+
+// IsolationMode returns the effective isolation, defaulting to ambient.
+func (d Definition) IsolationMode() string {
+	if d.Isolation == "" {
+		return IsolationAmbient
+	}
+	return d.Isolation
 }
 
 // ApprovalsMode returns the effective approvals mode, defaulting to ask.
@@ -145,8 +174,8 @@ func (d Definition) ApprovalsMode() ApprovalsMode {
 // unanswerable the moment the definition is edited.
 func (d Definition) Digest() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "name=%s\nharness=%s\nmodel=%s\nworkspace=%s\napprovals=%s\n",
-		d.Name, d.Harness, d.Model, d.Workspace, d.ApprovalsMode())
+	fmt.Fprintf(h, "name=%s\nharness=%s\nmodel=%s\nworkspace=%s\napprovals=%s\nisolation=%s\n",
+		d.Name, d.Harness, d.Model, d.Workspace, d.ApprovalsMode(), d.IsolationMode())
 	keys := make([]string, 0, len(d.Env))
 	for k := range d.Env {
 		keys = append(keys, k)
@@ -157,6 +186,9 @@ func (d Definition) Digest() string {
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
+
+// IsStrict reports whether the definition asks for strict isolation.
+func (d Definition) IsStrict() bool { return d.Isolation == IsolationStrict }
 
 func findDefinition(dir string) (string, error) {
 	info, err := os.Stat(dir)

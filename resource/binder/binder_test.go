@@ -78,8 +78,11 @@ func TestSameDefinitionDifferentPlacement(t *testing.T) {
 	if !strings.Contains(claudePlan.SystemPrompt, "careful reviewer") {
 		t.Fatalf("claude system prompt = %q", claudePlan.SystemPrompt)
 	}
-	if !hasArg(claudePlan.Args, "--bare") {
-		t.Fatalf("claude must run --bare so discovery cannot add undeclared resources: %v", claudePlan.Args)
+	// Ambient is the default: the engine keeps its own configuration and auth.
+	// --bare is opt-in per definition, because it also drops CLAUDE.md and
+	// restricts auth to an API key.
+	if hasArg(claudePlan.Args, "--bare") {
+		t.Fatalf("ambient claude must not run --bare: %v", claudePlan.Args)
 	}
 	if !hasArg(claudePlan.Args, "--append-system-prompt") {
 		t.Fatalf("claude persona was not routed to the system prompt flag: %v", claudePlan.Args)
@@ -112,6 +115,45 @@ func TestSameDefinitionDifferentPlacement(t *testing.T) {
 	if !strings.Contains(string(agents.Content), "Read the diff") {
 		t.Fatal("codex AGENTS.md has the skill heading but not its body")
 	}
+}
+
+// Strict isolation must move the context index into the system prompt, because
+// the engine stops reading the context file entirely.
+func TestStrictIsolationFoldsContextIntoSystemPrompt(t *testing.T) {
+	dir, snap := load(t)
+	claude, _ := binder.ProfileFor("claude")
+
+	strict, err := binder.Bind(dir, snap, claude, binder.WithStrictIsolation(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasArg(strict.Args, "--bare") {
+		t.Fatalf("strict claude must run --bare: %v", strict.Args)
+	}
+	if _, ok := fileOf(strict, "CLAUDE.md"); ok {
+		t.Fatal("strict mode wrote a context file the engine will not read")
+	}
+	// The index must survive: it is the only way the agent finds the skill.
+	prompt := argAfter(strict.Args, "--append-system-prompt")
+	if !strings.Contains(prompt, "skills/review/SKILL.md") {
+		t.Fatalf("system prompt lacks the skill index:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "knowledge/style.md") {
+		t.Fatalf("system prompt lacks the knowledge index:\n%s", prompt)
+	}
+	// Skill discovery is off, so the placement is declared, not assumed.
+	if item := findItem(strict.Report.Items, "skill/review"); item == nil || item.Placement == resource.PlacementNative {
+		t.Fatalf("strict skill placement = %+v, want non-native", item)
+	}
+}
+
+func argAfter(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 func TestLossReportIsHonest(t *testing.T) {

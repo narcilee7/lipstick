@@ -60,6 +60,9 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	// Binder-produced engine arguments are definition-level, so they belong to
 	// the process, not to a session.
 	args = append(args, spec.Args...)
+	if spec.Model != "" {
+		args = append(args, "--model", spec.Model)
+	}
 	proc, err := process.Start(process.Spec{
 		Path: p.opts.Path,
 		Args: args,
@@ -70,6 +73,8 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 		return nil, err
 	}
 	rt := newRuntime()
+	rt.version = "rpc"
+	rt.model = spec.Model
 	rt.attach(proc.Stdin(), proc.Stdout())
 	rt.closeFn = func() { _ = proc.Stdin().Close() } // best-effort: stdin is already gone if the child exited
 	go func() {

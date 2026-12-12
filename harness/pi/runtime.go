@@ -23,6 +23,10 @@ type response struct {
 }
 
 type runtime struct {
+	// version/model are reported in system_init.
+	version string
+	model   string
+
 	enc     *transport.Encoder
 	encMu   sync.Mutex
 	bus     *eventbus.Bus

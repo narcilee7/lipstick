@@ -48,13 +48,21 @@ type Profile struct {
 	// ContextFile receives persona/instructions and resource indexes
 	// (CLAUDE.md, AGENTS.md).
 	ContextFile string
-	// SystemPromptArg is a CLI flag that takes the persona separately
-	// (--append-system-prompt). Empty means the context file is the only
-	// channel.
+	// SystemPromptNative means the engine accepts instructions through a
+	// first-class channel: a CLI flag (SystemPromptArg) or a protocol parameter
+	// the driver applies (Codex's developerInstructions). When false the
+	// persona is written into the context file instead.
+	SystemPromptNative bool
+	// SystemPromptArg is the CLI flag carrying the instructions, when the
+	// native channel is a flag. Empty means the driver applies them through its
+	// protocol.
 	SystemPromptArg string
-	// BareFlags disable the engine's implicit discovery so that what the
-	// binder injects is the only source of truth.
-	BareFlags []string
+	// StrictFlags disable the engine's ambient discovery so that what the
+	// binder injects is the only source of truth. They are applied only when
+	// the definition asks for strict isolation: on Claude Code that mode also
+	// drops CLAUDE.md auto-discovery and restricts auth to an API key, which
+	// is the owner's trade-off to make, not the framework's.
+	StrictFlags []string
 	// MCPFile is the config file MCP servers are declared in. Empty means the
 	// engine needs its config edited elsewhere, which the report calls out.
 	MCPFile string
@@ -64,17 +72,14 @@ type Profile struct {
 func Profiles() map[string]Profile {
 	return map[string]Profile{
 		"claude": {
-			Harness:         "claude",
-			Skills:          SkillsNativeDir,
-			SkillDir:        ".claude/skills",
-			ContextFile:     "CLAUDE.md",
-			SystemPromptArg: "--append-system-prompt",
-			// Without --bare, Claude Code also loads hooks, plugins, user
-			// skills and CLAUDE.md from the home directory: the session
-			// would silently include resources the definition never
-			// declared.
-			BareFlags: []string{"--bare"},
-			MCPFile:   ".mcp.json",
+			Harness:            "claude",
+			Skills:             SkillsNativeDir,
+			SkillDir:           ".claude/skills",
+			ContextFile:        "CLAUDE.md",
+			SystemPromptNative: true,
+			SystemPromptArg:    "--append-system-prompt",
+			StrictFlags:        []string{"--bare"},
+			MCPFile:            ".mcp.json",
 		},
 		"pi": {
 			Harness:     "pi",
@@ -95,6 +100,9 @@ func Profiles() map[string]Profile {
 			Harness:     "codex",
 			Skills:      SkillsInlineText,
 			ContextFile: "AGENTS.md",
+			// Codex app-server takes developerInstructions on thread/start,
+			// so persona is native; the driver applies it from SessionSpec.
+			SystemPromptNative: true,
 			// Codex declares MCP servers in its own config file, which is
 			// outside the workspace; the plan reports that rather than
 			// pretending it was injected.
@@ -107,6 +115,20 @@ func Profiles() map[string]Profile {
 func ProfileFor(harness string) (Profile, bool) {
 	p, ok := Profiles()[harness]
 	return p, ok
+}
+
+// Option adjusts a bind.
+type Option func(*bindOptions)
+
+type bindOptions struct {
+	strict bool
+}
+
+// WithStrictIsolation disables the engine's ambient discovery (Claude Code's
+// --bare). It is off by default because it costs CLAUDE.md discovery and
+// restricts auth; a definition opts in explicitly.
+func WithStrictIsolation(strict bool) Option {
+	return func(o *bindOptions) { o.strict = strict }
 }
 
 // Plan is what the binder decided to do. Everything here is deterministic from
@@ -127,7 +149,7 @@ type Plan struct {
 //
 // srcDir is the definition root, needed to copy skill directories (a skill's
 // sibling files are part of it).
-func Bind(srcDir string, snap resource.Snapshot, p Profile) (Plan, error) {
+func Bind(srcDir string, snap resource.Snapshot, p Profile, opts ...Option) (Plan, error) {
 	if p.Harness == "" {
 		return Plan{}, fmt.Errorf("binder: profile has no harness name")
 	}
@@ -135,8 +157,15 @@ func Bind(srcDir string, snap resource.Snapshot, p Profile) (Plan, error) {
 		return Plan{}, fmt.Errorf("binder: profile %q has no skill placement", p.Harness)
 	}
 
+	var o bindOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	plan := Plan{Report: resource.Report{Harness: p.Harness}}
-	plan.Args = append(plan.Args, p.BareFlags...)
+	if o.strict {
+		plan.Args = append(plan.Args, p.StrictFlags...)
+	}
 
 	// The context file is assembled in memory and written last, because it may
 	// carry indexes of resources materialized earlier.
@@ -145,19 +174,38 @@ func Bind(srcDir string, snap resource.Snapshot, p Profile) (Plan, error) {
 		context.WriteString(string(existing.Content))
 	}
 
-	placeSkills(srcDir, snap, p, &plan, &context)
+	placeSkills(srcDir, snap, p, &plan, &context, o.strict)
 	placeKnowledge(snap, p, &plan, &context)
 	placeContext(snap, p, &plan, &context)
 	placeOpaque(snap, p, &plan)
 
-	if p.ContextFile != "" && context.Len() > 0 {
+	// Where the assembled context lands depends on isolation:
+	//   - ambient + a system-prompt flag: the file is read by the engine, so
+	//     it keeps the index and the persona arrives through the flag.
+	//   - strict: the engine skips the file entirely (Claude's --bare skips
+	//     CLAUDE.md), so the index has to travel in the system prompt or it is
+	//     silently lost.
+	writeContextFile := p.ContextFile != "" && context.Len() > 0
+	if o.strict && p.SystemPromptNative {
+		writeContextFile = false
+	}
+	if writeContextFile {
 		plan.Files = append(plan.Files, resource.File{
 			RelPath: p.ContextFile,
 			Content: []byte(strings.TrimLeft(context.String(), "\n")),
 		})
+	} else if p.ContextFile != "" && context.Len() > 0 {
+		plan.Report.Items = append(plan.Report.Items, resource.Item{
+			Resource: "context/" + p.ContextFile, Placement: resource.PlacementEmulated,
+			Note: p.ContextFile + " is not read under strict isolation; its content is folded into the system prompt instead",
+		})
 	}
 	if plan.SystemPrompt != "" && p.SystemPromptArg != "" {
-		plan.Args = append(plan.Args, p.SystemPromptArg, plan.SystemPrompt)
+		prompt := plan.SystemPrompt
+		if o.strict && context.Len() > 0 {
+			prompt += "\n\n" + strings.TrimSpace(context.String())
+		}
+		plan.Args = append(plan.Args, p.SystemPromptArg, prompt)
 	}
 
 	sort.SliceStable(plan.Files, func(i, j int) bool { return plan.Files[i].RelPath < plan.Files[j].RelPath })
@@ -165,7 +213,7 @@ func Bind(srcDir string, snap resource.Snapshot, p Profile) (Plan, error) {
 	return plan, nil
 }
 
-func placeSkills(srcDir string, snap resource.Snapshot, p Profile, plan *Plan, context *strings.Builder) {
+func placeSkills(srcDir string, snap resource.Snapshot, p Profile, plan *Plan, context *strings.Builder, strict bool) {
 	for _, r := range snap.ByKind(resource.KindSkill) {
 		switch p.Skills {
 		case SkillsNativeDir, SkillsWorkspaceDir:
@@ -187,12 +235,21 @@ func placeSkills(srcDir string, snap resource.Snapshot, p Profile, plan *Plan, c
 				})
 			}
 			note := ""
-			if p.Skills == SkillsWorkspaceDir {
+			placement := resource.PlacementNative
+			switch {
+			case strict && p.Skills == SkillsNativeDir:
+				// Strict mode turns the engine's discovery off, so the
+				// directory convention no longer applies: the agent finds
+				// the skill through the index instead.
+				placement = resource.PlacementEmulated
+				note = "written to " + p.SkillDir + "/, but strict isolation disables skill discovery; " +
+					"the index is in the injected context and the agent reads the file on demand"
+			case p.Skills == SkillsWorkspaceDir:
 				note = "written to " + p.SkillDir + "/; the engine has no skill discovery, " +
 					p.ContextFile + " lists it so the agent can read it on demand"
 			}
 			plan.Report.Items = append(plan.Report.Items, resource.Item{
-				Resource: r.Key(), Placement: resource.PlacementNative, Note: note,
+				Resource: r.Key(), Placement: placement, Note: note,
 			})
 			// A one-line index keeps progressive disclosure working: the
 			// agent knows the skill exists and its body stays out of the
@@ -270,9 +327,9 @@ func placeContext(snap resource.Snapshot, p Profile, plan *Plan, context *string
 			Resource: r.Key(), Placement: resource.PlacementNative,
 		})
 	}
-	if p.SystemPromptArg != "" {
-		// Engines that take a system prompt flag get the persona as system
-		// instructions, which outranks the context file.
+	if p.SystemPromptNative {
+		// Engines with a first-class instructions channel get the persona
+		// there, which outranks the context file.
 		plan.SystemPrompt = strings.TrimSpace(persona.String())
 		return
 	}

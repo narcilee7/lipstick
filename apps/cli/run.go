@@ -70,7 +70,7 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown harness %q (known: %s)", harnessName, strings.Join(knownHarnesses(), ", "))
 	}
-	plan, err := binder.Bind(def.Dir, snap, profile)
+	plan, err := binder.Bind(def.Dir, snap, profile, binder.WithStrictIsolation(def.IsStrict()))
 	if err != nil {
 		return "", err
 	}
@@ -123,6 +123,7 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	// belong to the harness process: Pi and Codex run one process for every
 	// session, so they cannot vary per session.
 	store.Args = plan.Args
+	store.Model = def.Model
 
 	var db *sqlite.DB
 	if !in.NoPersist {

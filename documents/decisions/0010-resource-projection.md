@@ -86,3 +86,36 @@ Claude Code 默认会加载 hooks、plugins、用户级 skills 和 home 目录�
 - 待接线：`harness.SessionSpec` 目前只有 ID/Name，需要携带 WorkDir / Args / Env / SystemPrompt / snapshot digest；driver 消费 Plan；`apps/cli` 在 run 前展示报告。
 - MCP 目前只报告不注入（各引擎配置文件格式不同，需要单独一步）；这一条在报告里如实标注为 emulated。
 - 已知有损边界：Codex 无 skills 发现机制，多文件 skill 必然 lossy；Pi 无 system prompt 参数，persona 只能进上下文文件。
+
+## 修订（真实引擎联调后）
+
+用 `claude 2.1.318`、`pi 1.10.0`、`codex 0.167.0` 实跑同一份定义后，本文有两处需要修正：
+
+### 1. `--bare` 不能默认开
+
+实测：同一份 `CLAUDE.md`，不加 `--bare` 时模型遵守了 persona（输出 `BANANA-42`），加了 `--bare` 就不遵守。`--bare` 的官方描述还包括：跳过 CLAUDE.md 自动发现、LSP、插件同步、keychain 读取，且 **auth 只认 `ANTHROPIC_API_KEY` 或 apiKeyHelper**。
+
+所以"为了确定性必须加 `--bare`"这个判断是错的代价结构：它同时丢掉了 CLAUDE.md（我们的上下文投放入口）和用户的 OAuth/keychain 登录。改为**定义级开关**：
+
+```yaml
+isolation: ambient   # 默认：引擎保留自己的配置与登录状态
+isolation: strict    # --bare：只有 binder 注入的东西存在
+```
+
+strict 下 binder 必须把上下文索引折进 `--append-system-prompt`（因为文件不再被读），并在报告里声明 skill 从 native 降为 emulated。
+
+### 2. Codex 支持 `developerInstructions`，persona 是原生的
+
+之前判定 codex"没有 system prompt 机制、persona 只能写进 AGENTS.md"是错的。codex 0.167 的 `thread/start` 参数包含 `developerInstructions` 与 `baseInstructions`，`turn/start` 的输入也从旧的 `userInput` 字符串改成了 `input: [{type:"text",text:...}]` 数组（旧写法直接被 schema 拒绝）。
+
+profile 相应加入 `SystemPromptNative`，与 `SystemPromptArg`（CLI flag）区分：**谁需要 flag、谁走协议参数，是 driver 的事，binder 只负责内容**。
+
+### 联调验证结果
+
+同一份定义（persona + 一个含暗号的 skill + 一份 knowledge），三个引擎：
+
+| 引擎 | projection | 结果 |
+| --- | --- | --- |
+| claude | `.claude/skills/`，persona 走 `--append-system-prompt` | 读到暗号 |
+| pi | `skills/` + `AGENTS.md` 索引 | 读到暗号，persona 生效 |
+| codex | skill 内联进 `AGENTS.md`（报 lossy） | 读到暗号，persona 经 `developerInstructions` 生效 |

@@ -41,6 +41,9 @@ type RuntimeSpec struct {
 	// the runtime, not a session: engines that keep one process for many
 	// sessions (Pi, Codex) cannot vary them per session.
 	Args []string
+	// Model is the definition's preferred model for engines that take it at
+	// process start (--model). Per-session engines use SessionSpec.Model.
+	Model string
 }
 
 // SessionSpec is what the host asks a driver to open.
@@ -70,6 +73,11 @@ type SessionSpec struct {
 	// bound to, so a session remains explainable after the definition
 	// changes.
 	ResourcesDigest string
+	// Model is the definition's preferred model. Drivers pass it to the
+	// engine through their native mechanism when they have one; an empty
+	// value means "engine default". lipstick still never proxies model
+	// traffic (ADR-0004) — it only tells the engine what to run.
+	Model string
 }
 
 // SessionRef is an opaque, driver-encoded resumable reference

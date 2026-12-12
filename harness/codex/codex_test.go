@@ -164,7 +164,8 @@ func TestTurnRun(t *testing.T) {
 	}
 
 	want := []protocol.EventType{
-		protocol.EventToolCall, // item/started
+		protocol.EventSystemInit, // synthesized: the contract opens every run with one
+		protocol.EventToolCall,   // item/started
 		protocol.EventTextDelta,
 		protocol.EventProgress,
 		protocol.EventToolCall, // item/completed (upsert by item id)
@@ -183,8 +184,18 @@ func TestTurnRun(t *testing.T) {
 	}
 
 	params, ok := turnStart["params"].(map[string]any)
-	if !ok || params["userInput"] != "list files" {
+	if !ok {
 		t.Fatalf("turn/start params = %v", turnStart["params"])
+	}
+	// Codex 0.167 takes a typed input array; "userInput" is the old shape and
+	// fails schema validation against the installed binary.
+	input, ok := params["input"].([]any)
+	if !ok || len(input) != 1 {
+		t.Fatalf("turn/start input = %v", params["input"])
+	}
+	item, _ := input[0].(map[string]any)
+	if item["type"] != "text" || item["text"] != "list files" {
+		t.Fatalf("input item = %v", item)
 	}
 }
 
@@ -252,7 +263,9 @@ func TestApprovalFlow(t *testing.T) {
 		if req.ApprovalID != "sreq_9" || req.Title != "rm -rf dist/" {
 			t.Fatalf("approval request = %+v", req)
 		}
-	default:
+	case <-time.After(2 * time.Second):
+		// The policy decision runs asynchronously by design (a slow human
+		// must not stall the read loop), so this waits instead of sampling.
 		t.Fatal("handler not consulted")
 	}
 
@@ -317,13 +330,19 @@ func TestNewSessionUsesSessionWorkspace(t *testing.T) {
 
 	sessCh := make(chan error, 1)
 	go func() {
-		_, err := rt.NewSession(ctx, harness.SessionSpec{ID: "s1", WorkDir: "/tmp/agent-world"})
+		_, err := rt.NewSession(ctx, harness.SessionSpec{
+			ID: "s1", WorkDir: "/tmp/agent-world", SystemPrompt: "be careful",
+		})
 		sessCh <- err
 	}()
 	req := srv.expectRequest(t, "thread/start")
 	params, _ := req["params"].(map[string]any)
 	if params["cwd"] != "/tmp/agent-world" {
 		t.Fatalf("thread/start cwd = %v, want the session workspace", params["cwd"])
+	}
+	// The persona travels through Codex's native instructions channel.
+	if params["developerInstructions"] != "be careful" {
+		t.Fatalf("developerInstructions = %v", params["developerInstructions"])
 	}
 	srv.respond(t, req, json.RawMessage(`{"thread":{"id":"thr_1"}}`))
 	if err := <-sessCh; err != nil {

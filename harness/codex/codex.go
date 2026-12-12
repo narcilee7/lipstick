@@ -71,6 +71,8 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 		return nil, err
 	}
 	rt := newRuntime(spec.WorkDir, p.opts.ApprovalHandler)
+	rt.version = "app-server"
+	rt.model = spec.Model
 	rt.connect(proc.Stdin(), proc.Stdout(), func() error { return proc.Stdin().Close() })
 	if err := rt.handshake(ctx); err != nil {
 		rt.conn.Close()

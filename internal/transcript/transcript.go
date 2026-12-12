@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/lipstick-dev/lipstick/internal/transport"
 )
@@ -70,7 +71,21 @@ func (r *Recorder) Lines() [][]byte {
 
 // Player feeds recorded records to a reader, sequentially.
 type Player struct {
-	lines [][]byte
+	lines  [][]byte
+	linger time.Duration
+}
+
+// WithLinger keeps the stream open for d after the last record before closing
+// it.
+//
+// A real harness process does not vanish in the same instant it emits its final
+// record: there is a window in which the consumer is still draining. A player
+// that closes immediately models a race that does not exist in production, and
+// makes tests flaky in a way that hides real ordering bugs. Tests that care
+// about "the process died mid-turn" should not use a linger.
+func (p *Player) WithLinger(d time.Duration) *Player {
+	p.linger = d
+	return p
 }
 
 func NewPlayer(lines [][]byte) *Player {
@@ -88,6 +103,9 @@ func (p *Player) Reader() (io.Reader, func() error) {
 				done <- err
 				return
 			}
+		}
+		if p.linger > 0 {
+			time.Sleep(p.linger)
 		}
 		_ = pw.Close()
 		done <- nil

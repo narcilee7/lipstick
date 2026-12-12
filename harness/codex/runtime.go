@@ -16,6 +16,10 @@ import (
 const methodApproval = "serverRequest/approval"
 
 type runtime struct {
+	// version/model are reported in the run's system_init snapshot.
+	version string
+	model   string
+
 	cwd      string
 	approval ApprovalHandler
 
@@ -71,8 +75,18 @@ func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (har
 	if spec.WorkDir != "" {
 		cwd = spec.WorkDir
 	}
+	params := map[string]any{"cwd": cwd}
+	if spec.Model != "" {
+		params["model"] = spec.Model
+		r.model = spec.Model
+	}
+	if spec.SystemPrompt != "" {
+		// Native channel: developerInstructions outranks AGENTS.md, so the
+		// persona does not have to be smuggled in as prose the model may skip.
+		params["developerInstructions"] = spec.SystemPrompt
+	}
 	var res json.RawMessage
-	if err := r.conn.Call(ctx, "thread/start", map[string]any{"cwd": cwd}, &res); err != nil {
+	if err := r.conn.Call(ctx, "thread/start", params, &res); err != nil {
 		return nil, err
 	}
 	threadID := threadIDFrom(res)

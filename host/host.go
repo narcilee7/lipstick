@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lipstick-dev/lipstick/assembly"
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/internal/eventbus"
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -59,9 +60,19 @@ type Config struct {
 	// (--bare, --append-system-prompt, ...). Session-specific arguments live in
 	// SessionSpec for engines that spawn per session.
 	Args []string
+	// Model is the definition's preferred model, applied at runtime start for
+	// engines that take it there.
+	Model string
 	// MaxQueue is the per-session backlog for turns submitted while a run is
 	// active. Defaults to 8.
 	MaxQueue int
+	// Assembler builds the world-state for each turn from the prompt and the
+	// session's recent durable history. Nil disables assembly.
+	Assembler *assembly.Assembler
+	// HistoryLimit bounds the durable events kept for assembly. Defaults to
+	// 200; an unbounded history would make every turn more expensive than
+	// the last.
+	HistoryLimit int
 
 	// NewID generates session and run ids. Defaults to a random id.
 	NewID func() string
@@ -98,6 +109,9 @@ func New(cfg Config) (*Host, error) {
 	}
 	if cfg.MaxQueue <= 0 {
 		cfg.MaxQueue = 8
+	}
+	if cfg.HistoryLimit <= 0 {
+		cfg.HistoryLimit = 200
 	}
 	if cfg.AgentInstanceID == "" {
 		cfg.AgentInstanceID = "main"
@@ -137,7 +151,7 @@ func (h *Host) Start(ctx context.Context) error {
 	provider := h.cfg.Provider
 	h.mu.Unlock()
 
-	rt, err := provider.Start(ctx, harness.RuntimeSpec{WorkDir: h.cfg.WorkDir, Env: h.cfg.Env, Args: h.cfg.Args})
+	rt, err := provider.Start(ctx, harness.RuntimeSpec{WorkDir: h.cfg.WorkDir, Env: h.cfg.Env, Args: h.cfg.Args, Model: h.cfg.Model})
 	if err != nil {
 		return fmt.Errorf("host: start harness: %w", err)
 	}
@@ -202,6 +216,9 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 
 	spec := opts.Spec
 	spec.ID, spec.Name = opts.ID, opts.Name
+	if spec.Model == "" {
+		spec.Model = opts.Model
+	}
 	bound, err := rt.NewSession(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("host: open session: %w", err)
