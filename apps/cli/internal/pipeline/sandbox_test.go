@@ -1,4 +1,4 @@
-package main
+package pipeline
 
 import (
 	"context"
@@ -26,7 +26,7 @@ func TestSandboxWrapperEnforcesFilesystem(t *testing.T) {
 		Network:     sandbox.NetworkOff,
 		Enforcement: sandbox.EnforcementHost,
 	}}
-	wrap, closeSandbox, err := resolveSandbox(ctx, def, workspace, io.Discard)
+	wrap, closeSandbox, _, err := resolveSandbox(ctx, def, workspace)
 	if errors.Is(err, sandbox.ErrUnavailable) {
 		t.Skipf("host sandbox unavailable: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestSandboxWrapperEnforcesFilesystem(t *testing.T) {
 		Network:     sandbox.NetworkOff,
 		Enforcement: sandbox.EnforcementHost,
 	}}
-	wrap2, close2, err := resolveSandbox(ctx, readonly, workspace, io.Discard)
+	wrap2, close2, _, err := resolveSandbox(ctx, readonly, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestSandboxWrapperEnforcesFilesystem(t *testing.T) {
 
 // An absent sandbox block means "engine default", not "silently read-only".
 func TestNoSandboxPolicyMeansNoWrapper(t *testing.T) {
-	wrap, closeFn, err := resolveSandbox(context.Background(), agent.Definition{Harness: "fake"}, t.TempDir(), io.Discard)
+	wrap, closeFn, _, err := resolveSandbox(context.Background(), agent.Definition{Harness: "fake"}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestUnwiredEnforcementIsAnError(t *testing.T) {
 		Network:     sandbox.NetworkOff,
 		Enforcement: sandbox.EnforcementHarness,
 	}}
-	_, _, err := resolveSandbox(context.Background(), def, t.TempDir(), io.Discard)
+	_, _, _, err := resolveSandbox(context.Background(), def, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "not wired") {
 		t.Fatalf("err = %v", err)
 	}

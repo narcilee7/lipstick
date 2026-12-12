@@ -1,19 +1,18 @@
-package main
+package pipeline
 
 // Sandbox wiring: the definition's policy becomes a process wrapper around the
 // harness. Policy and enforcement stay orthogonal (ADR-0009): this file only
 // picks the enforcement layer and refuses to run unenforced when the definition
 // asked for isolation.
 //
-// The harness-internal context (translating policy into an engine's own
-// sandbox config) is deliberately not faked here. An engine that has not been
-// verified against its native sandbox schema gets an explicit error instead of
-// a silent downgrade.
+// The harness-internal context (translating policy into an engine's own sandbox
+// config) is deliberately not faked here. An engine that has not been verified
+// against its native sandbox schema gets an explicit error instead of a silent
+// downgrade.
 
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,12 +24,13 @@ import (
 	sandboxhost "github.com/lipstick-dev/lipstick/sandbox/host"
 )
 
-// resolveSandbox returns the process wrapper for the definition's policy and a
-// closer for the backend. A nil wrapper with no error means "run with the
-// engine's own behavior", which is what an absent sandbox block asks for.
-func resolveSandbox(ctx context.Context, def agent.Definition, workspace string, errw io.Writer) (harness.ProcessWrapper, func(), error) {
+// resolveSandbox returns the process wrapper for the definition's policy, a
+// closer for the backend, and a human-readable notice. A nil wrapper with no
+// notice means "run with the engine's own behavior", which is what an absent
+// sandbox block asks for.
+func resolveSandbox(ctx context.Context, def agent.Definition, workspace string) (harness.ProcessWrapper, func(), string, error) {
 	if def.Sandbox == nil {
-		return nil, func() {}, nil
+		return nil, func() {}, "", nil
 	}
 	policy := *def.Sandbox
 	if policy.Enforcement == "" {
@@ -47,14 +47,14 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace string,
 		if err != nil {
 			// Running without the requested isolation is worse than not
 			// running: the definition says what the consequences may be.
-			return nil, nil, fmt.Errorf("sandbox: host enforcement unavailable, refusing to run unenforced: %w", err)
+			return nil, nil, "", fmt.Errorf("sandbox: host enforcement unavailable, refusing to run unenforced: %w", err)
 		}
 		// Catch contradictory or unresolvable policy before spawning.
 		if _, err := policy.Canonical(workspace); err != nil {
 			_ = backend.Close(ctx)
-			return nil, nil, fmt.Errorf("sandbox: %w", err)
+			return nil, nil, "", fmt.Errorf("sandbox: %w", err)
 		}
-		fmt.Fprintf(errw, "sandbox: %s filesystem, %s network, enforced by %s\n",
+		notice := fmt.Sprintf("sandbox: %s filesystem, %s network, enforced by %s",
 			policy.Filesystem, policy.Network, backend.Info().Name)
 
 		wrap := func(cmd *exec.Cmd) (*exec.Cmd, func(), error) {
@@ -69,19 +69,19 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace string,
 			}
 			return wrapped.Cmd, wrapped.Cleanup, nil
 		}
-		return wrap, func() { _ = backend.Close(context.Background()) }, nil
+		return wrap, func() { _ = backend.Close(context.Background()) }, notice, nil
 
 	case sandbox.EnforcementHarness:
-		return nil, nil, fmt.Errorf("sandbox: enforcement %q needs an engine-native translation, "+
+		return nil, nil, "", fmt.Errorf("sandbox: enforcement %q needs an engine-native translation, "+
 			"which is not wired for %q yet; use enforcement: host", policy.Enforcement, def.Harness)
 	default:
-		return nil, nil, fmt.Errorf("sandbox: enforcement %q is not available in this build", policy.Enforcement)
+		return nil, nil, "", fmt.Errorf("sandbox: enforcement %q is not available in this build", policy.Enforcement)
 	}
 }
 
 // insideTempDir reports whether path is inside the system temp directory.
-// Symlinks are resolved first: on macOS /var is /private/var, and comparing
-// the raw paths would miss every file under the user temp root.
+// Symlinks are resolved first: on macOS /var is /private/var, and comparing the
+// raw paths would miss every file under the user temp root.
 func insideTempDir(path string) bool {
 	tmp := os.TempDir()
 	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {

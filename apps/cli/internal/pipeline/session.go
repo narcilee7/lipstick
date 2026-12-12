@@ -1,0 +1,218 @@
+package pipeline
+
+// Session lifecycle: preparing is pure (pipeline.go); starting and closing is
+// where resources appear. Every closer is registered in acquisition order and
+// released in reverse, so a failed start cannot leak a socket, a database or a
+// sandbox backend.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
+	"github.com/lipstick-dev/lipstick/assembly"
+	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/host"
+	"github.com/lipstick-dev/lipstick/memory"
+	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/resource"
+	"github.com/lipstick-dev/lipstick/resource/binder"
+	"github.com/lipstick-dev/lipstick/storage/sqlite"
+)
+
+type Session struct {
+	ID            string
+	Definition    agent.Definition
+	Report        resource.Report
+	Resumed       bool
+	SandboxNotice string
+	Events        <-chan protocol.Event
+
+	host      *host.Host
+	workspace string
+	mem       *memory.Store
+
+	closeOnce sync.Once
+	closers   []func() error
+	closeErr  error
+}
+
+// Prepared is everything decided before any side effect: the definition, the
+// projection plan and where it lands. Project and Start share it so "what would
+// happen" and "what happened" cannot drift — and so the loss report can be
+// printed before a run that later fails to spawn.
+
+func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err error) {
+	if err := os.MkdirAll(p.Workspace, 0o755); err != nil {
+		return nil, fmt.Errorf("create workspace: %w", err)
+	}
+
+	wrap, closeSandbox, notice, err := resolveSandbox(ctx, p.Def, p.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	var closers []func() error
+	defer func() {
+		if err == nil {
+			return
+		}
+		for i := len(closers) - 1; i >= 0; i-- {
+			_ = closers[i]()
+		}
+	}()
+	closers = append(closers, func() error { closeSandbox(); return nil })
+
+	if werr := binder.Write(p.Workspace, p.Plan); werr != nil {
+		return nil, werr
+	}
+
+	provider, err := newProvider(p.Harness, opts.Binary)
+	if err != nil {
+		return nil, err
+	}
+
+	// Memory is a file contract bound to the workspace: materialize the durable
+	// scope in, capture what the agent wrote back out. It is also the source
+	// the per-turn context provider retrieves from, so continuity and retrieval
+	// come from the same store instead of two half-loops.
+	memStore, err := memory.Open(filepath.Join(p.StateDir, "memory", state.Sanitize(p.Def.Name)))
+	if err != nil {
+		return nil, err
+	}
+	// Adopt anything already in the workspace before overwriting it: the
+	// workspace is persistent, and edits from the previous run are the newest
+	// truth.
+	if _, cerr := memStore.Capture(ctx, p.Workspace); cerr != nil {
+		return nil, cerr
+	}
+	if merr := memStore.Materialize(ctx, p.Workspace); merr != nil {
+		return nil, merr
+	}
+
+	// Start the ingress before the harness: a harness that connects before the
+	// socket exists reports "MCP unavailable" and silently loses its tools.
+	plane, err := startToolPlane(ctx, p.Workspace, p.SocketPath, opts.Version)
+	if err != nil {
+		return nil, err
+	}
+	closers = append(closers, func() error { return plane.Close(context.Background()) })
+
+	cfg := host.Config{
+		Provider:        provider,
+		AgentInstanceID: p.Def.Name,
+		WorkDir:         p.Workspace,
+		Env:             p.Def.Env,
+		// Definition-level engine arguments (--bare, --append-system-prompt,
+		// ...) belong to the harness process: Pi and Codex run one process for
+		// every session, so they cannot vary per session.
+		Args:      p.Plan.Args,
+		Model:     p.Def.Model,
+		Wrap:      wrap,
+		Assembler: assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget),
+		Recorder:  memory.NewRecorder(memStore),
+	}
+
+	var db *sqlite.DB
+	if !opts.NoPersist {
+		db, err = sqlite.Open(state.DBPath(p.StateDir))
+		if err != nil {
+			return nil, err
+		}
+		cfg.Store = db.Store()
+		cfg.EventLog = db.EventLog()
+		closers = append(closers, db.Close)
+	}
+
+	h, err := host.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if herr := h.Start(ctx); herr != nil {
+		return nil, herr
+	}
+	closers = append(closers, func() error { return h.Close(context.Background()) })
+
+	spec := harness.SessionSpec{
+		WorkDir:         p.Workspace,
+		Env:             p.Def.Env,
+		Args:            p.Plan.Args,
+		SystemPrompt:    p.Plan.SystemPrompt,
+		ResourcesDigest: p.Snapshot.Digest,
+	}
+	s, err := h.OpenSession(ctx, host.SessionOptions{
+		ID:               opts.SessionID,
+		Name:             p.Def.Name,
+		Provider:         p.Harness,
+		Model:            p.Def.Model,
+		Spec:             spec,
+		DefinitionDigest: p.Def.Digest(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	events := h.Subscribe()
+	closers = append(closers, func() error { h.Unsubscribe(events); return nil })
+
+	if serr := s.Submit(protocol.Input{Messages: []protocol.Message{{
+		Role:    "user",
+		Content: []protocol.Block{{Type: protocol.BlockText, Text: opts.Prompt}},
+	}}}); serr != nil {
+		return nil, serr
+	}
+
+	return &Session{
+		ID:            s.ID(),
+		Definition:    p.Def,
+		Report:        p.Plan.Report,
+		Resumed:       opts.SessionID != "",
+		SandboxNotice: notice,
+		Events:        events,
+		host:          h,
+		workspace:     p.Workspace,
+		mem:           memStore,
+		closers:       closers,
+	}, nil
+}
+
+// StartNew prepares and starts in one call, for surfaces that do not need to
+// inspect the projection first.
+func StartNew(ctx context.Context, opts Options) (*Session, error) {
+	p, err := Prepare(opts)
+	if err != nil {
+		return nil, err
+	}
+	return Start(ctx, p, opts)
+}
+
+// Resolve answers one pending approval on this run's session.
+func (s *Session) Resolve(ctx context.Context, approvalID string, decision protocol.ApprovalDecision, reason string) error {
+	return s.host.Resolve(ctx, s.ID, approvalID, decision, reason)
+}
+
+// Close captures the agent's file writes back into its durable memory and then
+// releases everything the run opened, in reverse order. It is idempotent; the
+// first error is joined with the rest so a capture failure does not hide a
+// shutdown failure.
+func (s *Session) Close(ctx context.Context) error {
+	s.closeOnce.Do(func() {
+		var errs []error
+		if s.mem != nil && s.workspace != "" {
+			if _, err := s.mem.Capture(ctx, s.workspace); err != nil {
+				errs = append(errs, fmt.Errorf("capture memory: %w", err))
+			}
+		}
+		for i := len(s.closers) - 1; i >= 0; i-- {
+			if err := s.closers[i](); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		s.closeErr = errors.Join(errs...)
+	})
+	return s.closeErr
+}

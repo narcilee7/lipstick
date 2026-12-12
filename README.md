@@ -11,7 +11,8 @@ The composable agent framework. Any harness, any environment, any interface.
 根目录是框架本体（可被外部 Go 程序 import 的领域与契约包）；`apps/` 是 lipstick 自己的产品交付层，全部共享同一套服务：
 
 ```
-apps/cli/     # CLI + TUI binary（lipstick run / serve / doctor ...）
+apps/cli/     # CLI binary：cmd_*.go 只管解析，internal/pipeline 负责组合，render.go 负责终端呈现
+apps/cli/internal/state/   # 状态目录、DB 路径、名称消毒（命令与 pipeline 共用）
 components/   # 可复用 TUI 组件（theme/transcript/composer/approval/status/tui）
 ```
 

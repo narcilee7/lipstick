@@ -1,4 +1,4 @@
-package main
+package pipeline
 
 // The tool plane is what gives a run hands: an environment session contributes
 // tools to the capability registry, and the MCP ingress serves that registry to
@@ -37,7 +37,7 @@ type toolPlane struct {
 // The listener is bound synchronously: a harness that starts before the socket
 // exists reports "MCP server unavailable" and the tools silently never exist,
 // which is exactly the failure mode ADR-0010 calls a capability lie.
-func startToolPlane(ctx context.Context, workspace, socketPath string) (*toolPlane, error) {
+func startToolPlane(ctx context.Context, workspace, socketPath, version string) (*toolPlane, error) {
 	env := filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,

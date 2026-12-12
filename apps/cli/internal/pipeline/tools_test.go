@@ -1,4 +1,4 @@
-package main
+package pipeline
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func cliTempSocket(t *testing.T) string {
+func tempSocket(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "lip")
 	if err != nil {
@@ -27,10 +27,10 @@ func cliTempSocket(t *testing.T) string {
 // through lipstick's filesystem environment.
 func TestToolPlaneServesWorkspaceTools(t *testing.T) {
 	workspace := t.TempDir()
-	socket := cliTempSocket(t)
+	socket := tempSocket(t)
 
 	ctx := context.Background()
-	plane, err := startToolPlane(ctx, workspace, socket)
+	plane, err := startToolPlane(ctx, workspace, socket, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,8 +91,8 @@ func TestToolPlaneServesWorkspaceTools(t *testing.T) {
 // capability.
 func TestToolPlaneCloseRemovesSocket(t *testing.T) {
 	workspace := t.TempDir()
-	socket := cliTempSocket(t)
-	plane, err := startToolPlane(context.Background(), workspace, socket)
+	socket := tempSocket(t)
+	plane, err := startToolPlane(context.Background(), workspace, socket, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
