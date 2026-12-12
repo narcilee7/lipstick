@@ -7,6 +7,7 @@ require (
 	charm.land/bubbletea/v2 v2.3.0
 	charm.land/glamour/v2 v2.1.0
 	charm.land/lipgloss/v2 v2.1.1
+	github.com/99designs/keyring v1.2.2
 	github.com/chromedp/chromedp v0.24.8
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-telegram/bot v1.31.1
@@ -22,7 +23,6 @@ require (
 
 require (
 	github.com/99designs/go-keychain v0.0.0-20191008050251-8e49817e8af4 // indirect
-	github.com/99designs/keyring v1.2.2 // indirect
 	github.com/alecthomas/chroma/v2 v2.14.0 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/aymerick/douceur v0.2.0 // indirect

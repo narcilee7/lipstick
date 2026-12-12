@@ -5,6 +5,7 @@ package pi
 
 import (
 	"context"
+	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/internal/probe"
@@ -80,6 +81,11 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	rt.version = "unknown"
 	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
 		rt.version = v
+	}
+	info := p.Info()
+	if verr := harness.EnforceVersion(rt.version, info.PinnedVersion, info.SupportedRange); verr != nil {
+		_ = proc.Terminate(time.Second)
+		return nil, verr
 	}
 	rt.model = spec.Model
 	rt.attach(proc.Stdin(), proc.Stdout())

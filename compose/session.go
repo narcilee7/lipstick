@@ -95,6 +95,13 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	if werr := binder.Write(p.Workspace, p.Plan); werr != nil {
 		return nil, werr
 	}
+	remote := setup.remote
+	if remote {
+		// The engine's world is the remote workspace; project there too.
+		if perr := projectRemote(ctx, p.Placement.ssh, p.Plan); perr != nil {
+			return nil, perr
+		}
+	}
 
 	// One broker is shared by the driver's decision path and by every surface
 	// that answers through Session.Resolve.
@@ -130,14 +137,18 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 			return nil, err
 		}
 	}
-	// Adopt anything already in the workspace before overwriting it: the
-	// workspace is persistent, and edits from the previous run are the newest
-	// truth.
-	if _, cerr := memStore.Capture(ctx, p.Workspace); cerr != nil {
-		return nil, cerr
-	}
-	if merr := memStore.Materialize(ctx, p.Workspace); merr != nil {
-		return nil, merr
+	if !remote {
+		// Adopt anything already in the workspace before overwriting it: the
+		// workspace is persistent, and edits from the previous run are the
+		// newest truth.
+		if _, cerr := memStore.Capture(ctx, p.Workspace); cerr != nil {
+			return nil, cerr
+		}
+		if merr := memStore.Materialize(ctx, p.Workspace); merr != nil {
+			return nil, merr
+		}
+	} else {
+		setup.notice += "; remote placement: memory files are not materialized on the remote host (per-turn context still applies)"
 	}
 
 	cfg := host.Config{
@@ -189,16 +200,24 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, delegateConfig{
-		Command:       opts.DelegateAgent,
-		Events:        eventLog,
-		ParentSession: sessionID,
-		Workspace:     p.Workspace,
-	})
-	if err != nil {
-		return nil, err
+	if remote {
+		// The MCP ingress is a local socket; a remote harness cannot reach it.
+		// Skipping the plane is the honest option, and the loss report says so.
+		p.Plan.Report.Items = append(p.Plan.Report.Items, remoteToolLoss())
 	}
-	closers = append(closers, func() error { return plane.Close(context.Background()) })
+	var plane *toolPlane
+	if !remote {
+		plane, err = startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, delegateConfig{
+			Command:       opts.DelegateAgent,
+			Events:        eventLog,
+			ParentSession: sessionID,
+			Workspace:     p.Workspace,
+		})
+		if err != nil {
+			return nil, err
+		}
+		closers = append(closers, func() error { return plane.Close(context.Background()) })
+	}
 
 	h, err := host.New(cfg)
 	if err != nil {

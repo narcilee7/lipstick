@@ -45,7 +45,7 @@ type Options struct {
 	// Version is the lipstick build version, announced by the tool ingress.
 	Version string
 	// DelegateAgent, when set, is an external ACP agent our agent may hand
-	// subtasks to through the delegate_task tool (ADR-0011).
+	// subtasks to through the delegate_task tool (ADR-0034).
 	DelegateAgent []string
 
 	// Registry and EventLog let a long-lived surface (serve) own one database
@@ -95,6 +95,9 @@ type Prepared struct {
 	Plan       binder.Plan
 	SocketPath string
 	MCPServers []binder.MCPServer
+	// Placement is resolved during Prepare because a remote harness changes
+	// the projection: the local MCP ingress is unreachable from the host.
+	Placement placementDecision
 }
 
 // Prepare reads the definition and resources and computes the projection. It
@@ -122,6 +125,10 @@ func Prepare(opts Options) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
+	placement, err := resolvePlacement(def)
+	if err != nil {
+		return nil, err
+	}
 	workspace := opts.Workspace
 	if workspace == "" {
 		workspace = def.Workspace
@@ -144,16 +151,20 @@ func Prepare(opts Options) (*Prepared, error) {
 	}
 	socketPath := filepath.Join(os.TempDir(), fmt.Sprintf("lipstick-%d-%d.sock", os.Getpid(), time.Now().UnixNano()%1_000_000))
 
+	var mcpServers []binder.MCPServer
+	if placement.kind != agent.PlacementSSH {
+		mcpServers = []binder.MCPServer{{
+			Name:    "lipstick",
+			Command: exe,
+			Args:    []string{"mcp", "--stdio", "--upstream", socketPath},
+		}}
+	}
 	plan, err := binder.Bind(def.Dir, snap, profile,
 		binder.WithStrictIsolation(def.IsStrict()),
 		// The definition's approval posture is translated by the engine
 		// profile, not by a driver branch.
 		binder.WithApprovals(string(def.ApprovalsMode())),
-		binder.WithMCPServers([]binder.MCPServer{{
-			Name:    "lipstick",
-			Command: exe,
-			Args:    []string{"mcp", "--stdio", "--upstream", socketPath},
-		}}),
+		binder.WithMCPServers(mcpServers),
 	)
 	if err != nil {
 		return nil, err
@@ -168,11 +179,8 @@ func Prepare(opts Options) (*Prepared, error) {
 		Workspace:  workspace,
 		Plan:       plan,
 		SocketPath: socketPath,
-		MCPServers: []binder.MCPServer{{
-			Name:    "lipstick",
-			Command: exe,
-			Args:    []string{"mcp", "--stdio", "--upstream", socketPath},
-		}},
+		MCPServers: mcpServers,
+		Placement:  placement,
 	}, nil
 }
 

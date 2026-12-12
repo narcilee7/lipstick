@@ -43,6 +43,8 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 - **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、BM25+recency、summary/facts、lineage graph、可选 vector index、pack audit、`memory_search/get/write` 工具）。- **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
 - **Capability honesty**（[ADR-0014](documents/decisions/0014-capability-honesty.md)）：driver 的 `CapabilitySet` 只声明已接线的实现（移除 fork/model switch/compaction/approval observe/未接的 custom tools 与 sandbox 注入等假声明）；`internal/probe` 在 Start 时执行 `--version`，system_init 报告真实引擎版本，Codex 以 `initialize` 的 `serverInfo` 为准。
 - **三引擎工具面**（[ADR-0021](documents/decisions/0021-mcp-placement-pi-codex.md)）：Claude `.mcp.json`、Pi `.pi/mcp.json`、Codex `-c mcp_servers.*`（均按已安装 CLI 实测），`customTools` 相应为 true。
+- **Cloud harness**（[ADR-0034](documents/decisions/0034-cloud-harness-ssh.md)）：`placement: ssh` 把引擎放到远端（本地 ssh 客户端即进程传输），资源投影到远端；工具面因 MCP ingress 本地性明确缺席并报 lossy。
+- **版本门控**（[ADR-0035](documents/decisions/0035-harness-version-gate.md)）：`SupportedRange` 解析/强制，越界启动失败，`LIPSTICK_UNSAFE_HARNESS=1` 显式覆盖。
 - **Placement**（[ADR-0031](documents/decisions/0031-harness-placement.md)）：环境可请求 `placement: container`（含 harness 的镜像）把引擎放进容器；SSH 执行明确拒绝；与宿主 sandbox 冲突报错。
 - **凭证后端**（[ADR-0032](documents/decisions/0032-keyring-backend.md)）：`LIPSTICK_CREDENTIAL_BACKEND=keyring` 用 OS 钥匙串，缺省 0600 文件，同一 Store 端口。
 - **Transcript 矩阵**（[ADR-0033](documents/decisions/0033-transcript-matrix.md)）：脚本化 Pi/Codex 引擎跑真实 driver，断言版本上报与解码路径。

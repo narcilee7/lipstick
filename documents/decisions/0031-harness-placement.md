@@ -1,7 +1,7 @@
 # ADR-0031：Placement 驱动 harness 位置（容器已实现，远端明确拒绝）
 
 - 日期：2026-12-12
-- 状态：accepted
+- 状态：accepted（其中“ssh 明确拒绝”被 [ADR-0034](./0034-cloud-harness-ssh.md) 取代：ssh 现已实现，工具面缺席）
 - 关联：[ADR-0009](./0009-environment-and-sandbox.md)、[ADR-0023](./0023-container-backend.md)、[ADR-0028](./0028-lazy-environments.md)
 
 ## 背景

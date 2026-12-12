@@ -83,6 +83,11 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
 		rt.version = v
 	}
+	info := p.Info()
+	if verr := harness.EnforceVersion(rt.version, info.PinnedVersion, info.SupportedRange); verr != nil {
+		_ = proc.Terminate(time.Second)
+		return nil, verr
+	}
 	rt.model = spec.Model
 	rt.connect(proc.Stdin(), proc.Stdout(), func() error { return proc.Stdin().Close() })
 	if err := rt.handshake(ctx); err != nil {

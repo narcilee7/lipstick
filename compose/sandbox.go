@@ -29,10 +29,13 @@ type sandboxSetup struct {
 	wrap   harness.ProcessWrapper
 	engine map[string]any // harness-native policy (Codex sandboxPolicy)
 	notice string
-	// kind is "host", "container", "harness" or "" (none). Placement has to
-	// know which one it is looking at.
-	kind  string
-	close func()
+	// kind is "host", "container", "harness", "ssh" or "" (none). Placement
+	// has to know which one it is looking at.
+	kind string
+	// remote marks a harness that runs off-host: the tool plane's MCP ingress
+	// is local-only and memory files cannot be materialized where it runs.
+	remote bool
+	close  func()
 }
 
 func (s sandboxSetup) Close() {

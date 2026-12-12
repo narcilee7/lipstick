@@ -80,6 +80,10 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
 		rt.version = v
 	}
+	info := p.Info()
+	if err := harness.EnforceVersion(rt.version, info.PinnedVersion, info.SupportedRange); err != nil {
+		return nil, err
+	}
 	if err := rt.spawn(); err != nil {
 		return nil, err
 	}

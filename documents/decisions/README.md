@@ -38,3 +38,5 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0031](./0031-harness-placement.md) | Placement 驱动 harness 位置：容器复用沙箱后端，SSH 明确拒绝，冲突报错 | accepted |
 | [0032](./0032-keyring-backend.md) | 凭证后端：OS keyring 与文件后端同端口，`LIPSTICK_CREDENTIAL_BACKEND` 选择 | accepted |
 | [0033](./0033-transcript-matrix.md) | Transcript 矩阵：脚本化引擎跑真实 driver，断言版本与解码路径 | accepted |
+| [0034](./0034-cloud-harness-ssh.md) | Cloud harness：SSH 放置复用 ssh 客户端作为进程传输，资源投影，工具面明确缺席 | accepted |
+| [0035](./0035-harness-version-gate.md) | 版本门控：`SupportedRange` 解析与强制，越界启动失败，`LIPSTICK_UNSAFE_HARNESS` 逃生口 | accepted |
