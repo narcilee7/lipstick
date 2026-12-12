@@ -122,6 +122,21 @@ func (a *ACPSessions) Resolve(ctx context.Context, sessionID, approvalID string,
 	return sess.Resolve(ctx, approvalID, decision, reason)
 }
 
+// ListSessions implements acp.Host.
+func (a *ACPSessions) ListSessions(_ context.Context) ([]acp.SessionInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]acp.SessionInfo, 0, len(a.sessions))
+	for id, sess := range a.sessions {
+		cwd := ""
+		if sess != nil {
+			cwd = sess.workspace
+		}
+		out = append(out, acp.SessionInfo{SessionID: id, Cwd: cwd, Title: id})
+	}
+	return out, nil
+}
+
 // Subscribe implements acp.Host.
 func (a *ACPSessions) Subscribe() (<-chan protocol.Event, func()) {
 	return a.merged, func() {}

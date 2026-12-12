@@ -25,6 +25,8 @@ const (
 	MethodSessionPrompt     = "session/prompt"
 	MethodSessionCancel     = "session/cancel"
 	MethodSessionUpdate     = "session/update"
+	MethodSessionList       = "session/list"
+	MethodSessionStatus     = "session/status"
 	MethodRequestPermission = "session/request_permission"
 )
 
@@ -217,3 +219,43 @@ func StandardPermissionOptions() []PermissionOption {
 		{OptionID: PermissionRejectAlways, Name: "Reject always", Kind: PermissionRejectAlways},
 	}
 }
+
+// ListSessionsRequest is session/list. A cursor is opaque to the client.
+type ListSessionsRequest struct {
+	Cwd    string `json:"cwd,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// SessionInfo is one row of session/list.
+type SessionInfo struct {
+	SessionID             string   `json:"sessionId"`
+	Cwd                   string   `json:"cwd"`
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	Title                 string   `json:"title,omitempty"`
+}
+
+// ListSessionsResponse answers session/list.
+type ListSessionsResponse struct {
+	Sessions   []SessionInfo `json:"sessions"`
+	NextCursor string        `json:"nextCursor,omitempty"`
+}
+
+// SessionStatusRequest is session/status.
+type SessionStatusRequest struct {
+	SessionID string `json:"sessionId"`
+}
+
+// SessionStatusResponse answers session/status.
+//
+// The status vocabulary is ACP's unstable session_status feature: a string,
+// currently "open" or "saved". We only ever report "open", because "in memory"
+// is exactly what our registry means.
+type SessionStatusResponse struct {
+	Status string `json:"status"`
+}
+
+// Session status values.
+const (
+	SessionStatusOpen  = "open"
+	SessionStatusSaved = "saved"
+)

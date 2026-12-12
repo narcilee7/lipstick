@@ -30,6 +30,8 @@ type Host interface {
 	Resolve(ctx context.Context, sessionID, approvalID string, decision protocol.ApprovalDecision, reason string) error
 	// Subscribe returns the session-wide event stream plus an unsubscribe.
 	Subscribe() (<-chan protocol.Event, func())
+	// ListSessions reports the sessions this host can serve, for session/list.
+	ListSessions(ctx context.Context) ([]SessionInfo, error)
 }
 
 // SessionSpec is the subset of ACP's session/new that maps onto lipstick.
@@ -94,6 +96,10 @@ func (s *Server) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.
 		go s.handleSessionPrompt(ctx, conn, req)
 	case MethodSessionCancel:
 		s.handleSessionCancel(ctx, conn, req)
+	case MethodSessionList:
+		s.handleSessionList(ctx, conn, req)
+	case MethodSessionStatus:
+		s.handleSessionStatus(ctx, conn, req)
 	default:
 		if !req.Notif {
 			_ = conn.ReplyWithError(ctx, req.ID, &jsonrpc2.Error{
@@ -173,6 +179,57 @@ func (s *Server) handleSessionCancel(ctx context.Context, conn *jsonrpc2.Conn, r
 		// the event stream, which is what the client waits on.
 		_ = err
 	}
+}
+
+// handleSessionList implements session/list.
+//
+// A client filters by cwd; we filter here rather than trusting the client to,
+// because a session's cwd is part of its identity.
+func (s *Server) handleSessionList(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) {
+	var in ListSessionsRequest
+	if req.Params != nil {
+		if err := decodeParams(req, &in); err != nil {
+			s.replyError(ctx, conn, req, jsonrpc2.CodeInvalidParams, err)
+			return
+		}
+	}
+	all, err := s.host.ListSessions(ctx)
+	if err != nil {
+		s.replyError(ctx, conn, req, jsonrpc2.CodeInternalError, err)
+		return
+	}
+	out := ListSessionsResponse{Sessions: []SessionInfo{}}
+	for _, info := range all {
+		if in.Cwd != "" && info.Cwd != in.Cwd {
+			continue
+		}
+		out.Sessions = append(out.Sessions, info)
+	}
+	_ = conn.Reply(ctx, req.ID, out)
+}
+
+// handleSessionStatus implements session/status.
+//
+// An unknown session is an error, not "saved": claiming a session exists when
+// we cannot serve it would make a client resume into nothing.
+func (s *Server) handleSessionStatus(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) {
+	var in SessionStatusRequest
+	if err := decodeParams(req, &in); err != nil {
+		s.replyError(ctx, conn, req, jsonrpc2.CodeInvalidParams, err)
+		return
+	}
+	all, err := s.host.ListSessions(ctx)
+	if err != nil {
+		s.replyError(ctx, conn, req, jsonrpc2.CodeInternalError, err)
+		return
+	}
+	for _, info := range all {
+		if info.SessionID == in.SessionID {
+			_ = conn.Reply(ctx, req.ID, SessionStatusResponse{Status: SessionStatusOpen})
+			return
+		}
+	}
+	s.replyError(ctx, conn, req, jsonrpc2.CodeInvalidParams, fmt.Errorf("unknown session %q", in.SessionID))
 }
 
 // handleSessionPrompt relays one turn: it subscribes before submitting (events

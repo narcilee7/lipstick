@@ -68,6 +68,13 @@ func (h *fakeHost) Subscribe() (<-chan protocol.Event, func()) {
 	return h.bus, func() {}
 }
 
+func (h *fakeHost) ListSessions(context.Context) ([]SessionInfo, error) {
+	return []SessionInfo{
+		{SessionID: "sess-1", Cwd: "/work"},
+		{SessionID: "sess-2", Cwd: "/other"},
+	}, nil
+}
+
 func (h *fakeHost) emit(events ...protocol.Event) {
 	for _, ev := range events {
 		h.bus <- ev
@@ -425,5 +432,46 @@ func TestPromptRejectsUnknownContent(t *testing.T) {
 	}
 	if _, err := toInput(nil); err == nil {
 		t.Fatal("empty prompt accepted")
+	}
+}
+
+func TestSessionListFiltersByCwd(t *testing.T) {
+	conn, _ := pair(t, newFakeHost())
+
+	var all ListSessionsResponse
+	if err := conn.Call(context.Background(), MethodSessionList, ListSessionsRequest{}, &all); err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Sessions) != 2 {
+		t.Fatalf("sessions = %+v", all.Sessions)
+	}
+
+	// A client filtering by cwd must get only that workspace: cwd is part of
+	// a session's identity, not a hint.
+	var filtered ListSessionsResponse
+	if err := conn.Call(context.Background(), MethodSessionList, ListSessionsRequest{Cwd: "/work"}, &filtered); err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered.Sessions) != 1 || filtered.Sessions[0].SessionID != "sess-1" {
+		t.Fatalf("filtered = %+v", filtered.Sessions)
+	}
+}
+
+func TestSessionStatus(t *testing.T) {
+	conn, _ := pair(t, newFakeHost())
+
+	var res SessionStatusResponse
+	if err := conn.Call(context.Background(), MethodSessionStatus, SessionStatusRequest{SessionID: "sess-1"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != SessionStatusOpen {
+		t.Fatalf("status = %q", res.Status)
+	}
+
+	// An unknown session is an error: claiming it exists would let a client
+	// resume into nothing.
+	err := conn.Call(context.Background(), MethodSessionStatus, SessionStatusRequest{SessionID: "nope"}, &res)
+	if err == nil {
+		t.Fatal("unknown session reported a status")
 	}
 }
