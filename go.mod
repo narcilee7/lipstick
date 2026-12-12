@@ -7,6 +7,7 @@ require (
 	charm.land/bubbletea/v2 v2.3.0
 	charm.land/glamour/v2 v2.1.0
 	charm.land/lipgloss/v2 v2.1.1
+	github.com/chromedp/chromedp v0.24.8
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-telegram/bot v1.31.1
 	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
@@ -14,6 +15,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2
 	gorm.io/gorm v1.31.2
 )
 
@@ -30,7 +32,6 @@ require (
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/chromedp/cdproto v0.161.4 // indirect
-	github.com/chromedp/chromedp v0.24.8 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dlclark/regexp2 v1.11.0 // indirect
@@ -64,7 +65,6 @@ require (
 	github.com/yuin/goldmark v1.8.5 // indirect
 	github.com/yuin/goldmark-emoji v1.0.5 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
-	golang.org/x/crypto v0.58.1-0.20261009181718-2f1f834330b2 // indirect
 	golang.org/x/image v0.45.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect

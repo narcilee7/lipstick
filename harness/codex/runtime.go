@@ -140,7 +140,13 @@ func (h handler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.
 		_ = conn.ReplyWithError(ctx, req.ID, &jsonrpc2.Error{Code: jsonrpc2.CodeMethodNotFound, Message: "method not found: " + req.Method})
 		return
 	}
-	go h.r.decideApproval(ctx, conn, req)
+	// Surface the request inline so it keeps its place in the wire order;
+	// only the decision (which may wait on a human) runs asynchronously.
+	// Publishing the request from the goroutine could race a turn/completed
+	// that ends the run's event stream, dropping the approval silently —
+	// the gateway would then never render a prompt the user must answer.
+	approvalReq := h.r.publishApprovalRequest(req)
+	go h.r.decideApproval(ctx, conn, req, approvalReq)
 }
 
 func (h handler) handleNotification(method string, params json.RawMessage) {
@@ -173,15 +179,16 @@ func (h handler) handleNotification(method string, params json.RawMessage) {
 	}
 }
 
-// decideApproval surfaces the request as a durable event and replies with
-// the policy decision once made.
-func (r *runtime) decideApproval(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) {
+// publishApprovalRequest converts a server-initiated request into a durable
+// event and publishes it synchronously, preserving wire order.
+func (r *runtime) publishApprovalRequest(req *jsonrpc2.Request) protocol.ApprovalRequestPayload {
 	var p struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
 	}
-	_ = json.Unmarshal(*req.Params, &p)
-
+	if req.Params != nil {
+		_ = json.Unmarshal(*req.Params, &p)
+	}
 	approvalReq := protocol.ApprovalRequestPayload{
 		ApprovalID: jsonIDString(req.ID),
 		Kind:       protocol.ApprovalCommandExecution,
@@ -189,7 +196,11 @@ func (r *runtime) decideApproval(ctx context.Context, conn *jsonrpc2.Conn, req *
 		Detail:     *req.Params,
 	}
 	r.bus.Publish(protocol.Event{Type: protocol.EventApprovalRequest, Payload: approvalReq})
+	return approvalReq
+}
 
+// decideApproval waits for the policy decision and replies to the peer.
+func (r *runtime) decideApproval(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request, approvalReq protocol.ApprovalRequestPayload) {
 	decision := protocol.DecisionDeny
 	if r.approval != nil {
 		decision = r.approval(ctx, approvalReq)

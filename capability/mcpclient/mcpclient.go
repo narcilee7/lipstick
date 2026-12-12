@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -39,6 +41,12 @@ type ServerConfig struct {
 	Command []string
 	// Endpoint is the URL for streamable HTTP transport.
 	Endpoint string
+	// WorkDir is the working directory of a stdio server process.
+	WorkDir string
+	// Env, when non-nil, replaces the environment of a stdio server process.
+	Env map[string]string
+	// Headers are attached to every request of a streamable HTTP server.
+	Headers map[string]string
 }
 
 // Validate checks a server config.
@@ -236,10 +244,37 @@ func transportFor(cfg ServerConfig) (sdkmcp.Transport, error) {
 		// #nosec G204 -- the command comes from operator configuration, which
 		// is exactly as trusted as lipstick's own config file.
 		cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)
+		cmd.Dir = cfg.WorkDir
+		if cfg.Env != nil {
+			cmd.Env = os.Environ()
+			for k, v := range cfg.Env {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+		}
 		return &sdkmcp.CommandTransport{Command: cmd}, nil
 	case TransportHTTP:
-		return &sdkmcp.StreamableClientTransport{Endpoint: cfg.Endpoint}, nil
+		tr := &sdkmcp.StreamableClientTransport{Endpoint: cfg.Endpoint}
+		if len(cfg.Headers) > 0 {
+			headers := make(map[string]string, len(cfg.Headers))
+			for k, v := range cfg.Headers {
+				headers[k] = v
+			}
+			tr.HTTPClient = &http.Client{Transport: headerRoundTripper{headers: headers}}
+		}
+		return tr, nil
 	default:
 		return nil, fmt.Errorf("mcpclient: unknown transport %q", cfg.Transport)
 	}
+}
+
+type headerRoundTripper struct {
+	headers map[string]string
+}
+
+func (r headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	for k, v := range r.headers {
+		clone.Header.Set(k, v)
+	}
+	return http.DefaultTransport.RoundTrip(clone)
 }

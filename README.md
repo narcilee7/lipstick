@@ -39,6 +39,7 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 - **Gateway 契约层**：`channel`（双工 Channel 契约 + 能力梯度 + 共享 conformance）、`channel/terminal|telegram|feishu`（薄适配器，SDK 组合）、`gateway`（确定性路由、出站降级队列、审批生命周期）、`gateway/edge`（pairing / allowlist / 审计）。
 - **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、BM25+recency、summary/facts、lineage graph、可选 vector index、pack audit、`memory_search/get/write` 工具）。
 - **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
+- **Environment 与 Sandbox**（[ADR-0009](documents/decisions/0009-environment-and-sandbox.md)）：`environment`（会话级能力源 + Placement + 文件/命令/工具桥接，含 `filesystem` / `ssh` / `browser` / `fake` 驱动）、`sandbox`（会话级策略 + 修正案 + Codex/Claude 配置翻译 + `host` Seatbelt/bwrap 进程包装），全部跑共享 conformance。多 OS 支持矩阵与未实现待办（Windows 原生沙箱、域名 egress 代理、容器/云沙箱等）见 ADR-0009 末尾清单。
 - **TUI 组件层**：`components/`（[README](components/README.md)）——事件→时间线投影、审批面板、输入、状态栏与根模型，组合 Bubble Tea v2 / Bubbles / Lipgloss / Glamour，无 TTY 可测（[ADR-0008](documents/decisions/0008-tui-components.md)）。
 - **存储**：`storage`（按聚合拆分的端口 + 显式事务）、`storage/mem`、`storage/sqlite`（GORM 管元数据、事件日志显式 SQL、goose 迁移，纯 Go 无 cgo），全部跑同一套 conformance。
 

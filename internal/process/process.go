@@ -37,6 +37,14 @@ func Start(spec Spec) (*Proc, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
+	return StartCmd(cmd)
+}
+
+// StartCmd starts an already-constructed command (for example one wrapped by
+// a sandbox backend) under the same process-group supervision as Start.
+// cmd.Stdout must be nil: StartCmd owns the stdout pipe and exposes it via
+// Proc.Stdout.
+func StartCmd(cmd *exec.Cmd) (*Proc, error) {
 	applySysProcAttr(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -53,7 +61,9 @@ func Start(spec Spec) (*Proc, error) {
 		stderr:   &captureBuffer{limit: stderrCaptureLimit},
 		waitDone: make(chan struct{}),
 	}
-	cmd.Stderr = p.stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = p.stderr
+	}
 	// The command's Stdout is handed to the caller before Start so the
 	// consumer never races the wait loop.
 	p.stdout = stdout
