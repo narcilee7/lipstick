@@ -2,6 +2,8 @@ package harness
 
 import (
 	"context"
+	"os/exec"
+	"sort"
 
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -14,8 +16,15 @@ type ProviderInfo struct {
 	Declared       CapabilitySet
 }
 
-// CapabilitySet is the effective capability set, probed after Runtime start —
-// never a static advertisement.
+// CapabilitySet is the effective capability set: what this driver actually
+// wired, checked against the running engine where the protocol allows.
+//
+// The distinction matters (ADR-0010): a capability is a promise the host acts
+// on. Claiming fork support without a Forkable implementation, or custom tools
+// without a configuration path, makes the host and the user plan around
+// something that does not exist. Features that this driver implements but the
+// engine may lack are narrowed at Start (version/protocol probe); features with
+// no negotiation are only claimed when the wiring exists.
 type CapabilitySet struct {
 	Streaming              bool
 	SessionResume          bool
@@ -31,15 +40,87 @@ type CapabilitySet struct {
 	SandboxPolicyInjection bool
 }
 
+// Map renders the set as the flat snapshot carried by system_init.
+func (c CapabilitySet) Map() map[string]bool {
+	return map[string]bool{
+		"streaming":                c.Streaming,
+		"session_resume":           c.SessionResume,
+		"session_fork":             c.SessionFork,
+		"custom_tools":             c.CustomTools,
+		"custom_system_prompt":     c.CustomSystemPrompt,
+		"skill_injection":          c.SkillInjection,
+		"native_terminal":          c.NativeTerminal,
+		"model_switch":             c.ModelSwitch,
+		"compaction":               c.Compaction,
+		"sandbox_policy_injection": c.SandboxPolicyInjection,
+		"steering":                 c.Steering != "" && c.Steering != "none",
+		"approval":                 c.Approval != "" && c.Approval != "none",
+	}
+}
+
 type RuntimeSpec struct {
 	WorkDir string
 	Env     map[string]string
 	Config  map[string]any // driver-specific
+	// Args are definition-level engine arguments produced by the resource
+	// binder (--bare, --append-system-prompt, --model, ...). They belong to
+	// the runtime, not a session: engines that keep one process for many
+	// sessions (Pi, Codex) cannot vary them per session.
+	Args []string
+	// Model is the definition's preferred model for engines that take it at
+	// process start (--model). Per-session engines use SessionSpec.Model.
+	Model string
+	// Wrap, when set, prepares the harness process for sandboxed execution
+	// (sandbox.Backend). It is applied by drivers at spawn time, so a driver
+	// never needs to know which enforcement mechanism is in use.
+	//
+	// Enforcement is per runtime, not per session: engines that share one
+	// process across sessions (Pi, Codex) cannot vary it later. Per-session
+	// isolation for those engines belongs to the harness-internal sandbox
+	// translation, not to process wrapping.
+	Wrap ProcessWrapper
 }
 
+// ProcessWrapper rewrites a command so it runs inside an isolation mechanism.
+// The cleanup runs after the process exits.
+type ProcessWrapper func(cmd *exec.Cmd) (*exec.Cmd, func(), error)
+
+// SessionSpec is what the host asks a driver to open.
+//
+// The fields beyond ID/Name carry the world the agent should run in, which is
+// what makes "the same definition on another engine" possible: the binder
+// decides the workspace layout, the driver applies it in its own way. Drivers
+// that cannot honor a field leave it unused rather than failing — the binder's
+// loss report already told the user what the engine supports.
 type SessionSpec struct {
 	ID   string // lipstick session identity
 	Name string
+
+	// WorkDir is the agent's world for this session. Empty means the
+	// driver's own default.
+	WorkDir string
+	// Env is extra environment for the harness process or session.
+	Env map[string]string
+	// Args are engine-specific command-line arguments produced by the
+	// resource binder (for example --append-system-prompt). Drivers append
+	// them to their own base arguments.
+	Args []string
+	// SystemPrompt is persona/instructions routed through the engine's
+	// system-prompt mechanism when it has one.
+	SystemPrompt string
+	// ResourcesDigest identifies the exact resource snapshot this session is
+	// bound to, so a session remains explainable after the definition
+	// changes.
+	ResourcesDigest string
+	// Model is the definition's preferred model. Drivers pass it to the
+	// engine through their native mechanism when they have one; an empty
+	// value means "engine default". lipstick still never proxies model
+	// traffic (ADR-0004) — it only tells the engine what to run.
+	Model string
+	// Sandbox is a harness-native sandbox policy (already translated by
+	// sandbox.Translate). Drivers that advertise SandboxPolicyInjection apply
+	// it to their native turn/thread parameters. Nil means "no override".
+	Sandbox map[string]any
 }
 
 // SessionRef is an opaque, driver-encoded resumable reference
@@ -86,6 +167,14 @@ type Resumable interface {
 	Resume(ctx context.Context, ref SessionRef) (BoundSession, error)
 }
 
+// SandboxConfigurable is implemented by a bound session that accepts a
+// harness-native sandbox policy after creation. The host applies it on open
+// and on resume, so a resumed thread is not stuck with a policy the definition
+// no longer asks for.
+type SandboxConfigurable interface {
+	SetSandbox(policy map[string]any) error
+}
+
 type Steerable interface {
 	Steer(ctx context.Context, input protocol.Input) error
 }
@@ -120,4 +209,20 @@ type CompactionResult struct {
 	Summary      string
 	TokensBefore int
 	TokensAfter  int
+}
+
+// EnvList flattens a spec environment into the "K=V" form os/exec wants.
+//
+// Drivers use it when spawning: a definition's env is part of the agent's
+// world, not an implementation detail of one engine.
+func EnvList(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out) // deterministic argv/env for transcripts and tests
+	return out
 }

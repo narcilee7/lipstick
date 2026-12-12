@@ -16,6 +16,13 @@ import (
 const methodApproval = "serverRequest/approval"
 
 type runtime struct {
+	// version/model are reported in the run's system_init snapshot.
+	version string
+	model   string
+	// caps is the effective set after negotiation; newRuntime starts from the
+	// driver's wired set and handshake may narrow it.
+	caps harness.CapabilitySet
+
 	cwd      string
 	approval ApprovalHandler
 
@@ -31,6 +38,7 @@ func newRuntime(cwd string, approval ApprovalHandler) *runtime {
 	return &runtime{
 		cwd:      cwd,
 		approval: approval,
+		caps:     capabilities,
 		bus:      eventbus.New(),
 		exited:   make(chan struct{}),
 	}
@@ -59,21 +67,60 @@ func (r *runtime) handshake(ctx context.Context) error {
 	}, &init); err != nil {
 		return err
 	}
+	r.absorbInitialize(init)
 	return r.conn.Notify(ctx, "initialized", map[string]any{})
 }
 
-func (r *runtime) Capabilities() harness.CapabilitySet { return capabilities }
+// absorbInitialize reads the server's identity from the handshake. The engine
+// is the authority on its own version; a driver that hardcodes it is reporting
+// wishful thinking (the run's system_init would carry a version nobody runs).
+func (r *runtime) absorbInitialize(raw json.RawMessage) {
+	var info struct {
+		Version    string `json:"version"`
+		ServerInfo struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return
+	}
+	switch {
+	case info.ServerInfo.Version != "":
+		r.version = info.ServerInfo.Version
+	case info.Version != "":
+		r.version = info.Version
+	}
+}
 
-func (r *runtime) NewSession(ctx context.Context, _ harness.SessionSpec) (harness.BoundSession, error) {
+func (r *runtime) Capabilities() harness.CapabilitySet { return r.caps }
+
+func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (harness.BoundSession, error) {
+	// Codex binds a workspace per thread, so a session can point at its own
+	// directory even though the app-server process is shared.
+	cwd := r.cwd
+	if spec.WorkDir != "" {
+		cwd = spec.WorkDir
+	}
+	params := map[string]any{"cwd": cwd}
+	if spec.Model != "" {
+		params["model"] = spec.Model
+		r.model = spec.Model
+	}
+	if spec.SystemPrompt != "" {
+		// Native channel: developerInstructions outranks AGENTS.md, so the
+		// persona does not have to be smuggled in as prose the model may skip.
+		params["developerInstructions"] = spec.SystemPrompt
+	}
 	var res json.RawMessage
-	if err := r.conn.Call(ctx, "thread/start", map[string]any{"cwd": r.cwd}, &res); err != nil {
+	if err := r.conn.Call(ctx, "thread/start", params, &res); err != nil {
 		return nil, err
 	}
 	threadID := threadIDFrom(res)
 	if threadID == "" {
 		return nil, errNoThreadID
 	}
-	return &session{rt: r, threadID: threadID}, nil
+	return &session{rt: r, threadID: threadID, sandbox: spec.Sandbox}, nil
 }
 
 func (r *runtime) Resume(ctx context.Context, ref harness.SessionRef) (harness.BoundSession, error) {
@@ -185,6 +232,7 @@ func (r *runtime) publishApprovalRequest(req *jsonrpc2.Request) protocol.Approva
 	var p struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
+		ItemID  string `json:"itemId"`
 	}
 	if req.Params != nil {
 		_ = json.Unmarshal(*req.Params, &p)
@@ -195,7 +243,11 @@ func (r *runtime) publishApprovalRequest(req *jsonrpc2.Request) protocol.Approva
 		Title:      p.Command,
 		Detail:     *req.Params,
 	}
-	r.bus.Publish(protocol.Event{Type: protocol.EventApprovalRequest, Payload: approvalReq})
+	r.bus.Publish(protocol.Event{
+		Type:     protocol.EventApprovalRequest,
+		Payload:  approvalReq,
+		CausedBy: p.ItemID, // the command/item that needed permission
+	})
 	return approvalReq
 }
 
@@ -209,17 +261,52 @@ func (r *runtime) decideApproval(ctx context.Context, conn *jsonrpc2.Conn, req *
 		Type:    protocol.EventApprovalResolved,
 		Payload: protocol.ApprovalResolvedPayload{ApprovalID: approvalReq.ApprovalID, Decision: decision},
 	})
-	_ = conn.Reply(ctx, req.ID, map[string]any{"decision": decisionToWire(decision)})
+	_ = conn.Reply(ctx, req.ID, map[string]any{"decision": decisionToWire(decision, paramsOf(req))})
 }
 
-func decisionToWire(d protocol.ApprovalDecision) string {
+// paramsOf returns the request params without copying when absent.
+func paramsOf(req *jsonrpc2.Request) json.RawMessage {
+	if req == nil || req.Params == nil {
+		return nil
+	}
+	return *req.Params
+}
+
+// decisionToWire maps lipstick's decision onto Codex's own amendment mechanism.
+//
+// "allow_session" means "remember this", and Codex already carries the proposal
+// (execpolicy pattern or network host rule) on the request. Using its fields is
+// the whole point of composing rather than inventing a lipstick-side policy
+// amendment that the engine would not understand.
+func decisionToWire(d protocol.ApprovalDecision, params json.RawMessage) any {
 	switch d {
 	case protocol.DecisionAllow, protocol.DecisionAllowOnce:
 		return "accept"
-	case protocol.DecisionAllowSession:
-		return "acceptForSession"
 	case protocol.DecisionCancel:
 		return "cancel"
+	case protocol.DecisionAllowSession:
+		var p struct {
+			ExecPolicy []string        `json:"proposedExecpolicyAmendment"`
+			Network    json.RawMessage `json:"proposedNetworkPolicyAmendment"`
+		}
+		if len(params) > 0 {
+			_ = json.Unmarshal(params, &p)
+		}
+		if len(p.ExecPolicy) > 0 {
+			return map[string]any{
+				"acceptWithExecpolicyAmendment": map[string]any{
+					"execpolicy_amendment": p.ExecPolicy,
+				},
+			}
+		}
+		if len(p.Network) > 0 && string(p.Network) != "null" {
+			return map[string]any{
+				"applyNetworkPolicyAmendment": map[string]any{
+					"network_policy_amendment": json.RawMessage(p.Network),
+				},
+			}
+		}
+		return "acceptForSession"
 	default:
 		return "decline"
 	}

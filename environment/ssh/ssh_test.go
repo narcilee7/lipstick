@@ -181,3 +181,34 @@ func runShell(script string, ch xssh.Channel) int {
 	}
 	return 0
 }
+
+// Opening an SSH session must not dial: a dead bastion should surface when a
+// tool actually needs it, not prevent the agent from starting.
+func TestOpenDefersDial(t *testing.T) {
+	ctx := context.Background()
+	env := envssh.New(envssh.Options{
+		Name:            "lazy",
+		Addr:            "127.0.0.1:1",
+		User:            "nobody",
+		Auth:            []xssh.AuthMethod{xssh.Password("x")},
+		HostKeyCallback: xssh.InsecureIgnoreHostKey(), // explicit: local test only
+		ToolPrefix:      "lazy",
+	})
+	sess, err := env.Open(ctx, environment.SessionSpec{ID: "lazy"})
+	if err != nil {
+		t.Fatalf("Open dialed: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	reg := capability.NewRegistry()
+	if _, err := environment.BindTools(ctx, sess, reg); err != nil {
+		t.Fatalf("binding tools dialed: %v", err)
+	}
+	res, err := reg.Call(ctx, "lazy__ssh_exec", json.RawMessage(`{"command":"true"}`))
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected an in-band connection error, got %+v", res)
+	}
+}

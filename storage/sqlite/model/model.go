@@ -13,6 +13,8 @@ type Session struct {
 	Name            string `gorm:"column:name"`
 	Provider        string `gorm:"column:provider"`
 	Model           string `gorm:"column:model"`
+	RefDriver       string `gorm:"column:ref_driver"`
+	RefValue        string `gorm:"column:ref_value"`
 	// Timestamps are unix nanoseconds: SQLite has no time type, and integers
 	// keep ordering exact and dialect-neutral.
 	CreatedAt int64 `gorm:"column:created_at"`

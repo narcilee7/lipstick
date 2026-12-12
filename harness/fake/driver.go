@@ -27,12 +27,10 @@ type Driver struct {
 func New() *Driver {
 	return &Driver{
 		Version: "0.0.0-fake",
-		Caps: harness.CapabilitySet{
-			Streaming:   true,
-			Steering:    "single",
-			Approval:    "intercept",
-			ModelSwitch: true,
-		},
+		// The fake mirrors the contract, not an engine: it streams and does
+		// nothing else. Claiming steering, approvals or model switching here
+		// would let host tests pass against capabilities no driver has.
+		Caps: harness.CapabilitySet{Streaming: true},
 	}
 }
 
@@ -81,14 +79,7 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 		events <- protocol.Event{Type: protocol.EventSystemInit, Payload: protocol.SystemInitPayload{
 			Harness: "fake", HarnessVersion: "0.0.0-fake", Model: "fake-model",
 		}}
-		var text string
-		for _, m := range input.Messages {
-			for _, b := range m.Content {
-				if b.Type == protocol.BlockText {
-					text += b.Text
-				}
-			}
-		}
+		text := harness.PromptText(input)
 		events <- protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: text}}
 		events <- protocol.Event{Type: protocol.EventTurnCompleted, Payload: protocol.TurnCompletedPayload{StopReason: "stop"}}
 	}()

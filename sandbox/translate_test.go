@@ -1,6 +1,7 @@
 package sandbox_test
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -14,10 +15,10 @@ func TestTranslateCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg["mode"] != "workspace-write" || cfg["network_access"] != false {
+	if cfg["type"] != "workspaceWrite" || cfg["networkAccess"] != false {
 		t.Fatalf("codex cfg = %+v", cfg)
 	}
-	roots := cfg["writable_roots"].([]string)
+	roots := cfg["writableRoots"].([]string)
 	if len(roots) != 1 || roots[0] != ws {
 		t.Fatalf("codex writable_roots = %v", roots)
 	}
@@ -26,8 +27,19 @@ func TestTranslateCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg["mode"] != "read-only" {
-		t.Fatalf("default codex mode = %v", cfg["mode"])
+	if cfg["type"] != "readOnly" {
+		t.Fatalf("default codex type = %v", cfg["type"])
+	}
+
+	// The app-server schema has no domain allowlist; downgrading it to "on"
+	// would silently widen the policy.
+	_, err = sandbox.Translate("codex", sandbox.Policy{
+		Filesystem: sandbox.FilesystemWorkspaceWrite,
+		Network:    sandbox.NetworkAllowlist,
+		Allowlist:  []string{"api.example.com"},
+	}, ws)
+	if !errors.Is(err, sandbox.ErrUnsupported) {
+		t.Fatalf("allowlist err = %v, want ErrUnsupported", err)
 	}
 }
 

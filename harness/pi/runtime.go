@@ -23,6 +23,11 @@ type response struct {
 }
 
 type runtime struct {
+	// version/model are reported in system_init.
+	version string
+	model   string
+
+	caps    harness.CapabilitySet
 	enc     *transport.Encoder
 	encMu   sync.Mutex
 	bus     *eventbus.Bus
@@ -37,6 +42,7 @@ type runtime struct {
 
 func newRuntime() *runtime {
 	return &runtime{
+		caps:    capabilities,
 		bus:     eventbus.New(),
 		pending: make(map[string]chan response),
 		stash:   make(map[string]response),
@@ -51,9 +57,7 @@ func (r *runtime) attach(stdin io.Writer, stdout io.Reader) {
 	go r.readLoop(stdout)
 }
 
-func (r *runtime) Capabilities() harness.CapabilitySet {
-	return capabilities
-}
+func (r *runtime) Capabilities() harness.CapabilitySet { return r.caps }
 
 func (r *runtime) NewSession(_ context.Context, spec harness.SessionSpec) (harness.BoundSession, error) {
 	return &session{rt: r, id: spec.ID}, nil

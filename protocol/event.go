@@ -18,6 +18,19 @@ const (
 	// EventAudit records gateway traffic and edge decisions. It is durable:
 	// "all inbound and outbound I/O is recorded in the event log".
 	EventAudit EventType = "audit"
+	// EventAgentMessage is the turn's final assistant text, durable.
+	//
+	// Streaming deltas are ephemeral by design (droppable, never persisted), so
+	// without this event a replayed session would show that a turn happened
+	// but not what was said. The host assembles the deltas and emits one
+	// message when the turn ends.
+	EventAgentMessage EventType = "agent_message"
+
+	// EventContext records what was assembled for one turn: which sources
+	// contributed, how many bytes, and what the budget dropped. It is
+	// durable because "the agent did not know" must stay diagnosable after
+	// the fact; the assembled text itself is not stored.
+	EventContext EventType = "context"
 
 	EventTextDelta    EventType = "text_delta"
 	EventThoughtDelta EventType = "thought_delta"
@@ -37,12 +50,26 @@ func (t EventType) Durable() bool {
 // events it is assigned by the EventLog on Append, monotonic per session, gaps
 // allowed. Raw carries the harness-native payload for pass-through consumers.
 type Event struct {
-	Seq       *int64          `json:"seq,omitempty"`
-	SessionID string          `json:"session_id"`
-	RunID     string          `json:"run_id,omitempty"`
-	Type      EventType       `json:"type"`
-	Payload   any             `json:"payload,omitempty"`
-	Raw       json.RawMessage `json:"raw,omitempty"`
+	Seq       *int64 `json:"seq,omitempty"`
+	SessionID string `json:"session_id"`
+	RunID     string `json:"run_id,omitempty"`
+	// TurnID identifies one user turn. It is assigned by the host when the
+	// input is accepted, so every event produced while answering that input
+	// (including queued/steered runs) shares it.
+	TurnID string `json:"turn_id,omitempty"`
+	// Step is monotonic within a turn and counts durable events (1-based).
+	// Ephemeral events carry the step they belong to; they do not advance it,
+	// so a text delta can be placed relative to the structural events around
+	// it without exploding the counter.
+	Step int `json:"step,omitempty"`
+	// CausedBy is the domain id of the object that produced this event
+	// (tool_call_id, approval_id, item id). It is not a graph edge to an event
+	// sequence number: engines name their own objects, and those names are what
+	// the audit trail can be traced back through.
+	CausedBy string          `json:"caused_by,omitempty"`
+	Type     EventType       `json:"type"`
+	Payload  any             `json:"payload,omitempty"`
+	Raw      json.RawMessage `json:"raw,omitempty"`
 }
 
 type SystemInitPayload struct {
@@ -141,6 +168,27 @@ type SessionStatePayload struct {
 
 type TextDeltaPayload struct {
 	Delta string `json:"delta"`
+}
+
+// AgentMessagePayload is the assembled assistant text of one turn.
+type AgentMessagePayload struct {
+	Text string `json:"text"`
+}
+
+// ContextPayload is the auditable accounting of one turn's assembled
+// world-state (see assembly.Result).
+type ContextPayload struct {
+	Bytes int `json:"bytes"`
+	// BudgetBytes is the ceiling the assembler had for this turn. Bytes +
+	// dropped sources explain how the world was cut down.
+	BudgetBytes int `json:"budget_bytes,omitempty"`
+	// InputTokens is the last prompt size the engine reported (usage event).
+	// It is observation, not a budget: lipstick never tokenizes.
+	InputTokens int      `json:"input_tokens,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	Dropped     []string `json:"dropped,omitempty"`
+	Truncated   bool     `json:"truncated,omitempty"`
+	Errors      []string `json:"errors,omitempty"`
 }
 
 // AuditPayload is one gateway audit record: channel traffic, edge decisions.

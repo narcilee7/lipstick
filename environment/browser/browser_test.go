@@ -1,6 +1,7 @@
 package browser_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -69,5 +70,30 @@ func TestBrowserTools(t *testing.T) {
 	res, err = reg.Call(ctx, "browser_screenshot", json.RawMessage(`{"filename":"shot.png"}`))
 	if err != nil || res.IsError {
 		t.Fatalf("screenshot: %+v err=%v", res, err)
+	}
+}
+
+// Opening a browser session must not launch Chrome: the tool set is registered
+// before any page exists, and a missing browser becomes a tool error, not a
+// dead session.
+func TestOpenDefersChromeStart(t *testing.T) {
+	ctx := context.Background()
+	env := browser.New(browser.Options{ExecPath: "/nonexistent/lipstick-chrome"})
+	sess, err := env.Open(ctx, environment.SessionSpec{ID: "lazy"})
+	if err != nil {
+		t.Fatalf("Open started the browser: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	reg := capability.NewRegistry()
+	if _, err := environment.BindTools(ctx, sess, reg); err != nil {
+		t.Fatalf("binding tools required a browser: %v", err)
+	}
+	res, err := reg.Call(ctx, "browser_navigate", json.RawMessage(`{"url":"https://example.com"}`))
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "browser unavailable") {
+		t.Fatalf("result = %+v", res)
 	}
 }

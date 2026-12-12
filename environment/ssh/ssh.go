@@ -94,45 +94,45 @@ func (e *env) Open(ctx context.Context, spec environment.SessionSpec) (environme
 		return nil, environment.ErrClosed
 	}
 
-	client := e.opts.Client
-	var owned *xssh.Client
-	if client == nil {
+	// Validate configuration now (cheap), dial later (not cheap): opening a
+	// session must not require the remote host to be reachable, or one dead
+	// bastion makes the whole agent unavailable.
+	if e.opts.Client == nil {
 		if e.opts.Addr == "" {
 			return nil, errors.New("ssh: addr is required")
 		}
 		if len(e.opts.Auth) == 0 {
 			return nil, errors.New("ssh: at least one auth method is required")
 		}
-		hc, err := e.hostKeyCallback()
+	}
+	var hc xssh.HostKeyCallback
+	if e.opts.Client == nil {
+		var err error
+		hc, err = e.hostKeyCallback()
 		if err != nil {
 			return nil, err
 		}
-		addr := e.opts.Addr
+	}
+	addr := e.opts.Addr
+	if addr != "" {
 		if _, _, splitErr := splitHostPort(addr); splitErr != nil {
 			addr += ":22"
 		}
-		c, err := xssh.Dial("tcp", addr, &xssh.ClientConfig{
-			User:            e.opts.User,
-			Auth:            e.opts.Auth,
-			HostKeyCallback: hc,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("ssh: dial %s: %w", addr, err)
-		}
-		owned = c
-		client = c
 	}
 
 	root := e.opts.Root
 	if spec.WorkDir != "" {
 		root = joinRemote(root, spec.WorkDir)
 	}
-	s := &session{env: e, client: client, owned: owned, root: root}
-	if _, err := s.exec(ctx, "mkdir -p "+quote(root), nil, nil, nil); err != nil {
-		_ = s.Close(context.Background())
-		return nil, fmt.Errorf("ssh: prepare workspace %q: %w", root, err)
-	}
-	return s, nil
+	return &session{
+		env:     e,
+		client:  e.opts.Client,
+		root:    root,
+		addr:    addr,
+		user:    e.opts.User,
+		auth:    e.opts.Auth,
+		hostKey: hc,
+	}, nil
 }
 
 func (e *env) hostKeyCallback() (xssh.HostKeyCallback, error) {
@@ -154,42 +154,86 @@ func (e *env) Close(_ context.Context) error {
 }
 
 type session struct {
-	env    *env
-	client *xssh.Client
-	owned  *xssh.Client
-	root   string
+	env     *env
+	root    string
+	addr    string
+	user    string
+	auth    []xssh.AuthMethod
+	hostKey xssh.HostKeyCallback
 
-	mu     sync.Mutex
-	closed bool
+	// ensureMu serializes first use: dial and workspace preparation happen
+	// once, on the first tool that needs the connection.
+	ensureMu sync.Mutex
+
+	mu       sync.Mutex
+	closed   bool
+	prepared bool
+	client   *xssh.Client
+	owned    *xssh.Client
 }
 
 func (s *session) WorkDir() string { return s.root }
 
-func (s *session) checkOpen() error {
+// ensure connects and prepares the remote workspace on first use.
+func (s *session) ensure(ctx context.Context) error {
+	s.ensureMu.Lock()
+	defer s.ensureMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return environment.ErrClosed
 	}
+	client, prepared := s.client, s.prepared
+	s.mu.Unlock()
+	if prepared {
+		return nil
+	}
+
+	if client == nil {
+		c, err := xssh.Dial("tcp", s.addr, &xssh.ClientConfig{
+			User:            s.user,
+			Auth:            s.auth,
+			HostKeyCallback: s.hostKey,
+		})
+		if err != nil {
+			return fmt.Errorf("ssh: dial %s: %w", s.addr, err)
+		}
+		s.mu.Lock()
+		s.client, s.owned, client = c, c, c
+		s.mu.Unlock()
+	}
+
+	if _, err := s.execRaw(ctx, "mkdir -p "+quote(s.root), nil, nil, nil); err != nil {
+		return fmt.Errorf("ssh: prepare workspace %q: %w", s.root, err)
+	}
+	s.mu.Lock()
+	s.prepared = true
+	s.mu.Unlock()
 	return nil
 }
 
+func (s *session) checkOpen(ctx context.Context) error { return s.ensure(ctx) }
+
 func (s *session) ToolSources(ctx context.Context) ([]environment.ToolSource, error) {
-	if err := s.checkOpen(); err != nil {
-		return nil, err
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, environment.ErrClosed
 	}
 	return nil, ctx.Err()
 }
 
-func (s *session) resolve(path string) (string, error) {
-	if err := s.checkOpen(); err != nil {
+func (s *session) resolve(ctx context.Context, path string) (string, error) {
+	if err := s.checkOpen(ctx); err != nil {
 		return "", err
 	}
 	return resolveRemote(s.root, path)
 }
 
 func (s *session) ReadFile(ctx context.Context, path string) ([]byte, error) {
-	p, err := s.resolve(path)
+	p, err := s.resolve(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +249,7 @@ func (s *session) ReadFile(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (s *session) WriteFile(ctx context.Context, path string, data []byte, _ fs.FileMode) error {
-	p, err := s.resolve(path)
+	p, err := s.resolve(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -221,7 +265,7 @@ func (s *session) WriteFile(ctx context.Context, path string, data []byte, _ fs.
 }
 
 func (s *session) Stat(ctx context.Context, path string) (fs.FileInfo, error) {
-	p, err := s.resolve(path)
+	p, err := s.resolve(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +292,7 @@ func (s *session) Stat(ctx context.Context, path string) (fs.FileInfo, error) {
 }
 
 func (s *session) ReadDir(ctx context.Context, path string) ([]fs.DirEntry, error) {
-	p, err := s.resolve(path)
+	p, err := s.resolve(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +321,7 @@ func (s *session) ReadDir(ctx context.Context, path string) ([]fs.DirEntry, erro
 }
 
 func (s *session) Remove(ctx context.Context, path string) error {
-	p, err := s.resolve(path)
+	p, err := s.resolve(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -295,7 +339,7 @@ func (s *session) Remove(ctx context.Context, path string) error {
 }
 
 func (s *session) RunCommand(ctx context.Context, spec environment.CommandSpec) (environment.CommandResult, error) {
-	if err := s.checkOpen(); err != nil {
+	if err := s.checkOpen(ctx); err != nil {
 		return environment.CommandResult{}, err
 	}
 	if spec.Path == "" {
@@ -334,6 +378,13 @@ func (s *session) RunCommand(ctx context.Context, spec environment.CommandSpec) 
 }
 
 func (s *session) exec(ctx context.Context, cmd string, stdin *bytes.Reader, stdout, stderr *bytes.Buffer) (int, error) {
+	if err := s.ensure(ctx); err != nil {
+		return -1, err
+	}
+	return s.execRaw(ctx, cmd, stdin, stdout, stderr)
+}
+
+func (s *session) execRaw(ctx context.Context, cmd string, stdin *bytes.Reader, stdout, stderr *bytes.Buffer) (int, error) {
 	sess, err := s.client.NewSession()
 	if err != nil {
 		return -1, err

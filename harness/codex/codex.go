@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/probe"
 	"github.com/lipstick-dev/lipstick/internal/process"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -24,14 +25,20 @@ type Options struct {
 	ApprovalHandler ApprovalHandler
 }
 
+// capabilities is what this driver actually wires. Removed claims that the
+// engine supports but this driver never exercises: fork (no Forkable) and
+// sandboxPolicy injection is real: turn/start carries SandboxPolicy (shape
+// taken from `codex app-server generate-json-schema`). Custom tools are real:
+// the binder passes mcp_servers.* through Codex's `-c` config overrides
+// (verified against the installed CLI's `mcp list`).
 var capabilities = harness.CapabilitySet{
 	Streaming:              true,
 	SessionResume:          true,
-	SessionFork:            true,
 	Steering:               "single", // turn/steer, no queue semantics
-	CustomTools:            true,     // MCP servers via configuration
+	CustomTools:            true,
+	CustomSystemPrompt:     true, // developerInstructions on thread/start
 	Approval:               "intercept",
-	SandboxPolicyInjection: true, // sandboxPolicy on turn/start
+	SandboxPolicyInjection: true,
 }
 
 func New(opts Options) harness.Provider {
@@ -57,16 +64,26 @@ func (p *provider) Info() harness.ProviderInfo {
 }
 
 func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness.Runtime, error) {
+	// Binder-produced arguments are definition-level, so they belong to the
+	// app-server process rather than to one thread.
 	args := append([]string{"app-server"}, p.opts.Args...)
+	args = append(args, spec.Args...)
 	proc, err := process.Start(process.Spec{
 		Path: p.opts.Path,
 		Args: args,
 		Dir:  spec.WorkDir,
+		Env:  harness.EnvList(spec.Env),
+		Wrap: process.Wrapper(spec.Wrap),
 	})
 	if err != nil {
 		return nil, err
 	}
 	rt := newRuntime(spec.WorkDir, p.opts.ApprovalHandler)
+	rt.version = "unknown"
+	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
+		rt.version = v
+	}
+	rt.model = spec.Model
 	rt.connect(proc.Stdin(), proc.Stdout(), func() error { return proc.Stdin().Close() })
 	if err := rt.handshake(ctx); err != nil {
 		rt.conn.Close()

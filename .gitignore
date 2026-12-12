@@ -1,6 +1,13 @@
+# Build output. `make build` writes ./lipstick; a bare `go build ./apps/cli`
+# writes ./cli (named after the package directory) — both are artifacts.
 /lipstick
+/cli
+modelgw-bin
+
+# Go test artifacts
 *.test
 *.out
-/dist/
 coverage.out
-modelgw-bin
+
+# Model gateway is a separate module; its binary lives here when built.
+/dist/

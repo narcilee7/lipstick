@@ -513,3 +513,30 @@ func TestModelPreferenceDefaultsToHarnessDefault(t *testing.T) {
 		t.Fatalf("session model = %q/%q, want empty (harness default)", rec.Provider, rec.Model)
 	}
 }
+
+// A daemon whose user is on a phone must receive the answer, not only an
+// approval prompt and "Turn complete.".
+func TestAgentMessageIsDeliveredAsNotification(t *testing.T) {
+	f := newFixture(t, fake.AllCaps())
+	ctx := context.Background()
+
+	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "what is the plan?")); err != nil {
+		t.Fatal(err)
+	}
+	turns := f.sink.turns()
+	if len(turns) != 1 {
+		t.Fatalf("turns = %d", len(turns))
+	}
+
+	err := f.svc.DispatchEvent(ctx, turns[0].sessionID, protocol.Event{
+		Type:    protocol.EventAgentMessage,
+		Payload: protocol.AgentMessagePayload{Text: "ship it on Friday"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := f.ch.Sent()
+	if len(sent) != 1 || !strings.Contains(sent[0].Text(), "ship it on Friday") {
+		t.Fatalf("sent = %+v", sent)
+	}
+}

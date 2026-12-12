@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lipstick-dev/lipstick/assembly"
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/internal/eventbus"
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -55,9 +56,35 @@ type Config struct {
 	WorkDir string
 	// Env is passed to the harness runtime.
 	Env map[string]string
+	// Args are definition-level engine arguments from the resource binder
+	// (--bare, --append-system-prompt, ...). Session-specific arguments live in
+	// SessionSpec for engines that spawn per session.
+	Args []string
+	// Model is the definition's preferred model, applied at runtime start for
+	// engines that take it there.
+	Model string
+	// Wrap prepares the harness process for sandboxed execution. It is applied
+	// once, when the runtime starts; per-session enforcement is a driver-level
+	// (harness-internal) concern for engines that share one process.
+	Wrap harness.ProcessWrapper
+	// Approvals, when set, is the broker shared by the driver's approval
+	// handler and Session.Resolve. Compose sets it so the policy engine and
+	// the surfaces answer through one instance; nil creates a private broker.
+	Approvals *Broker
 	// MaxQueue is the per-session backlog for turns submitted while a run is
 	// active. Defaults to 8.
 	MaxQueue int
+	// Assembler builds the world-state for each turn from the prompt and the
+	// session's recent durable history. Nil disables assembly.
+	Assembler *assembly.Assembler
+	// HistoryLimit bounds the durable events kept for assembly. Defaults to
+	// 200; an unbounded history would make every turn more expensive than
+	// the last.
+	HistoryLimit int
+	// Recorder, when set, receives every completed turn. It is how memory
+	// grows from conversation rather than only from files the agent edited.
+	// A recorder failure is reported through OnError and never fails a run.
+	Recorder TurnRecorder
 
 	// NewID generates session and run ids. Defaults to a random id.
 	NewID func() string
@@ -66,6 +93,13 @@ type Config struct {
 	// OnError observes background failures that cannot be returned to a
 	// caller (pump errors, a failed event-log append). Defaults to a no-op.
 	OnError func(error)
+}
+
+// TurnRecorder observes completed turns. Implementations live outside host
+// (memory.Recorder satisfies this structurally), so the host never imports a
+// storage layer it does not own.
+type TurnRecorder interface {
+	RecordTurn(ctx context.Context, sessionID, user, assistant string) error
 }
 
 // Host owns one harness runtime and the sessions created from it.
@@ -95,6 +129,9 @@ func New(cfg Config) (*Host, error) {
 	if cfg.MaxQueue <= 0 {
 		cfg.MaxQueue = 8
 	}
+	if cfg.HistoryLimit <= 0 {
+		cfg.HistoryLimit = 200
+	}
 	if cfg.AgentInstanceID == "" {
 		cfg.AgentInstanceID = "main"
 	}
@@ -107,11 +144,15 @@ func New(cfg Config) (*Host, error) {
 	if cfg.OnError == nil {
 		cfg.OnError = func(error) {}
 	}
+	broker := cfg.Approvals
+	if broker == nil {
+		broker = NewBroker()
+	}
 	h := &Host{
 		cfg:       cfg,
 		sessions:  make(map[string]*Session),
 		bus:       eventbus.New(),
-		approvals: NewBroker(),
+		approvals: broker,
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	return h, nil
@@ -133,7 +174,13 @@ func (h *Host) Start(ctx context.Context) error {
 	provider := h.cfg.Provider
 	h.mu.Unlock()
 
-	rt, err := provider.Start(ctx, harness.RuntimeSpec{WorkDir: h.cfg.WorkDir, Env: h.cfg.Env})
+	rt, err := provider.Start(ctx, harness.RuntimeSpec{
+		WorkDir: h.cfg.WorkDir,
+		Env:     h.cfg.Env,
+		Args:    h.cfg.Args,
+		Model:   h.cfg.Model,
+		Wrap:    h.cfg.Wrap,
+	})
 	if err != nil {
 		return fmt.Errorf("host: start harness: %w", err)
 	}
@@ -196,9 +243,61 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 	}
 	h.mu.Unlock()
 
-	bound, err := rt.NewSession(ctx, harness.SessionSpec{ID: opts.ID, Name: opts.Name})
-	if err != nil {
-		return nil, fmt.Errorf("host: open session: %w", err)
+	spec := opts.Spec
+	spec.ID, spec.Name = opts.ID, opts.Name
+	if spec.Model == "" {
+		spec.Model = opts.Model
+	}
+
+	// A stored driver handle means this id existed before (daemon restart,
+	// resumed CLI session). Reopening the engine session is what makes
+	// "same session after a restart" true rather than a fresh conversation
+	// under an old identity.
+	var existing storage.SessionRecord
+	ref := harness.SessionRef{}
+	if h.cfg.Store != nil {
+		rec, gerr := h.cfg.Store.Sessions().Get(ctx, opts.ID)
+		switch {
+		case gerr == nil:
+			existing = rec
+			ref = harness.SessionRef{Driver: rec.RefDriver, Value: rec.RefValue}
+		case !errors.Is(gerr, storage.ErrNotFound):
+			h.cfg.OnError(fmt.Errorf("host: read session record: %w", gerr))
+		}
+	}
+
+	var (
+		bound harness.BoundSession
+		err   error
+	)
+	if ref.Value != "" {
+		if resumable, ok := rt.(harness.Resumable); ok {
+			bound, err = resumable.Resume(ctx, ref)
+			if err != nil {
+				// The engine may have garbage-collected the session or the
+				// handle may be from another driver. A fresh session is the
+				// honest fallback; the failure is reported, not hidden.
+				h.cfg.OnError(fmt.Errorf("host: resume session %s: %w (starting fresh)", opts.ID, err))
+				bound = nil
+			}
+		}
+	}
+	if bound == nil {
+		bound, err = rt.NewSession(ctx, spec)
+		if err != nil {
+			return nil, fmt.Errorf("host: open session: %w", err)
+		}
+	}
+	// Apply the translated policy through the capability interface, so it also
+	// lands on a session that was resumed rather than created.
+	if len(spec.Sandbox) > 0 {
+		if sc, ok := bound.(harness.SandboxConfigurable); ok {
+			if serr := sc.SetSandbox(spec.Sandbox); serr != nil {
+				h.cfg.OnError(fmt.Errorf("host: apply sandbox policy: %w", serr))
+			}
+		} else {
+			h.cfg.OnError(fmt.Errorf("host: harness %q does not accept a sandbox policy (capability disagrees with the contract)", h.ProviderName()))
+		}
 	}
 
 	s := &Session{
@@ -214,13 +313,20 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 
 	if h.cfg.Store != nil {
 		now := h.cfg.Now()
+		created := now
+		if !existing.CreatedAt.IsZero() {
+			created = existing.CreatedAt // birth time is immutable
+		}
+		boundRef := bound.Ref()
 		rec := storage.SessionRecord{
 			ID:              opts.ID,
 			AgentInstanceID: h.cfg.AgentInstanceID,
 			Name:            opts.Name,
 			Provider:        opts.Provider,
 			Model:           opts.Model,
-			CreatedAt:       now,
+			RefDriver:       boundRef.Driver,
+			RefValue:        boundRef.Value,
+			CreatedAt:       created,
 			UpdatedAt:       now,
 		}
 		if err := h.cfg.Store.Sessions().Upsert(ctx, rec); err != nil {
@@ -240,6 +346,13 @@ type SessionOptions struct {
 	// lipstick never proxies model traffic).
 	Provider string
 	Model    string
+
+	// Spec carries the world the session runs in (workspace, env, engine
+	// args, system prompt, resource digest), produced by the resource
+	// binder. ID and Name in Spec are ignored in favor of the fields above.
+	Spec harness.SessionSpec
+	// DefinitionDigest records which definition produced this session.
+	DefinitionDigest string
 }
 
 // Session returns an open session.

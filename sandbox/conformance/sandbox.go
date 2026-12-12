@@ -90,10 +90,11 @@ func RunBackendSuite(t *testing.T, factory Factory) {
 			t.Fatal(err)
 		}
 		outside := outsideDir(t)
+		// Enforcement is left empty: this suite is backend-neutral and each
+		// backend applies its native mechanism.
 		policy := sandbox.Policy{
-			Filesystem:  sandbox.FilesystemWorkspaceWrite,
-			Network:     sandbox.NetworkOff,
-			Enforcement: sandbox.EnforcementHost,
+			Filesystem: sandbox.FilesystemWorkspaceWrite,
+			Network:    sandbox.NetworkOff,
 		}
 
 		runWrapped(t, b, policy, ws, sandbox.Command{
@@ -129,10 +130,11 @@ func RunBackendSuite(t *testing.T, factory Factory) {
 		ws := t.TempDir()
 		outside := outsideDir(t)
 		target := filepath.Join(outside, "shared.txt")
+		// Enforcement is left empty: this suite is backend-neutral and each
+		// backend applies its native mechanism.
 		policy := sandbox.Policy{
-			Filesystem:  sandbox.FilesystemWorkspaceWrite,
-			Network:     sandbox.NetworkOff,
-			Enforcement: sandbox.EnforcementHost,
+			Filesystem: sandbox.FilesystemWorkspaceWrite,
+			Network:    sandbox.NetworkOff,
 		}
 		cmd := sandbox.Command{Path: "sh", Args: []string{"-c", "echo shared > " + shellQuote(target)}}
 		if err := tryRun(t, b, policy, ws, cmd); err == nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/harness/conformance"
 	"github.com/lipstick-dev/lipstick/internal/transcript"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -40,7 +41,7 @@ func TestPromptRun(t *testing.T) {
 		[]byte(`{"type":"agent_end"}`),
 		[]byte(`{"type":"agent_settled"}`),
 	}
-	player := transcript.NewPlayer(stdoutScript)
+	player := transcript.NewPlayer(stdoutScript).WithLinger(50 * time.Millisecond)
 	stdout, playbackDone := player.Reader()
 
 	cmds := transcript.NewRecorder(io.Discard)
@@ -71,9 +72,16 @@ func TestPromptRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []protocol.EventType{protocol.EventTextDelta, protocol.EventTurnCompleted}
-	if len(types) != len(want) || types[0] != want[0] || types[1] != want[1] {
+	// Every run opens with a system_init snapshot (contract), even though Pi
+	// has no init frame of its own: the driver synthesizes it.
+	want := []protocol.EventType{protocol.EventSystemInit, protocol.EventTextDelta, protocol.EventTurnCompleted}
+	if len(types) != len(want) {
 		t.Fatalf("events = %v, want %v", types, want)
+	}
+	for i := range want {
+		if types[i] != want[i] {
+			t.Fatalf("events = %v, want %v", types, want)
+		}
 	}
 
 	lines := cmds.Lines()
@@ -93,7 +101,7 @@ func TestDispositionHandled(t *testing.T) {
 	stdoutScript := [][]byte{
 		[]byte(`{"id":"lip-1","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}`),
 	}
-	player := transcript.NewPlayer(stdoutScript)
+	player := transcript.NewPlayer(stdoutScript).WithLinger(50 * time.Millisecond)
 	stdout, playbackDone := player.Reader()
 	defer awaitPlayback(t, playbackDone)
 
@@ -149,5 +157,34 @@ func TestProcessExitFailsRun(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not unblock after process exit")
+	}
+}
+
+// A capability is a promise the host plans around. Every claim must have a
+// backing implementation in this driver, not just exist in the engine.
+func TestCapabilitiesMatchWiring(t *testing.T) {
+	conformance.VerifyClaims(t, capabilities, newRuntime(), &session{rt: newRuntime()})
+	if capabilities.SessionFork {
+		if _, ok := any(&runtime{}).(harness.Forkable); !ok {
+			t.Fatal("claims session fork without Forkable")
+		}
+	}
+	if capabilities.ModelSwitch {
+		if _, ok := any(&runtime{}).(harness.ModelSwitchable); !ok {
+			t.Fatal("claims model switch without ModelSwitchable")
+		}
+	}
+	if capabilities.Compaction {
+		if _, ok := any(&session{}).(harness.CompactionControl); !ok {
+			t.Fatal("claims compaction without CompactionControl")
+		}
+	}
+	if capabilities.SessionResume {
+		if _, ok := any(&runtime{}).(harness.Resumable); !ok {
+			t.Fatal("claims resume without Resumable")
+		}
+	}
+	if capabilities.Approval != "none" && capabilities.Approval != "" {
+		t.Fatal("claims an approval surface this driver does not surface")
 	}
 }

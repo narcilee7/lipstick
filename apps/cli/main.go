@@ -1,21 +1,16 @@
-// Command lipstick is the product binary: the CLI face of the same Host and
-// Gateway services the daemon runs.
+// Command lipstick is the product binary: the CLI face of the same services the
+// daemon will run.
 //
-// Subcommand wiring, flag parsing, help and completion come from
-// github.com/spf13/cobra (ADR-0002 fixes it as the CLI choice). This file only
-// declares the command tree and what each command asks the framework to do.
+// This file declares only the command tree. Commands live in cmd_*.go, the run
+// pipeline in internal/pipeline, terminal rendering in render.go, and the state
+// layout in internal/state. Adding a command must not require touching a run.
 package main
 
 import (
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/spf13/cobra"
-
-	"github.com/lipstick-dev/lipstick/capability"
-	ingress "github.com/lipstick-dev/lipstick/gateway/mcp"
 )
 
 // version is injected at build time with -ldflags "-X main.version=...".
@@ -38,7 +33,7 @@ func newRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newVersionCmd(), newMCPCmd())
+	root.AddCommand(newVersionCmd(), newMCPCmd(), newRunCmd(), newTUICmd(), newServeCmd(), newSessionsCmd(), newSecretsCmd(), newACPCmd(version))
 	return root
 }
 
@@ -52,47 +47,4 @@ func newVersionCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// newMCPCmd exposes the Capability Bridge ingress. A harness is pointed at one
-// of these transports and then asks lipstick for tools instead of bringing its
-// own.
-func newMCPCmd() *cobra.Command {
-	var (
-		stdio  bool
-		socket string
-	)
-	cmd := &cobra.Command{
-		Use:   "mcp",
-		Short: "Serve the capability registry over MCP",
-		Long: "Serves lipstick's tool catalog to a harness over the Model Context Protocol.\n" +
-			"Use --stdio when the harness spawns lipstick itself, or --socket to let several\n" +
-			"harness processes share one ingress.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if stdio == (socket != "") {
-				return fmt.Errorf("exactly one of --stdio or --socket is required")
-			}
-
-			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
-
-			// The catalog is populated by the host once definitions load;
-			// an empty catalog is a valid, honest starting point.
-			srv, err := ingress.New(capability.NewRegistry(), ingress.Identity{
-				Name:    "lipstick",
-				Version: version,
-			})
-			if err != nil {
-				return err
-			}
-			if stdio {
-				return srv.RunStdio(ctx)
-			}
-			return srv.Serve(ctx, socket)
-		},
-	}
-	cmd.Flags().BoolVar(&stdio, "stdio", false, "serve MCP over stdin/stdout")
-	cmd.Flags().StringVar(&socket, "socket", "", "serve MCP on a Unix socket path")
-	return cmd
 }

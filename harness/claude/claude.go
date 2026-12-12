@@ -13,21 +13,34 @@ import (
 	"context"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/probe"
+	"github.com/lipstick-dev/lipstick/protocol"
 )
 
 type Options struct {
 	Path string // claude binary; defaults to "claude" resolved via PATH
 	Args []string
+	// Approval answers the CLI's permission requests (can_use_tool). Nil
+	// denies them: an approval surface that silently allows would be worse
+	// than none.
+	Approval func(ctx context.Context, req protocol.ApprovalRequestPayload) protocol.ApprovalDecision
 }
 
+// capabilities is what this driver actually wires.
 var capabilities = harness.CapabilitySet{
-	Streaming:      true,
-	SessionResume:  true,
-	Steering:       "none",    // no mid-run injection; Interrupt only
-	CustomTools:    true,      // MCP servers via harness configuration
-	SkillInjection: true,      // skills are workspace files
-	Approval:       "observe", // permission modes decide; stream shows outcomes
-	Compaction:     false,     // harness-managed, not controllable
+	Streaming:          true,
+	SessionResume:      true,
+	Steering:           "none", // no mid-run injection; Interrupt only
+	CustomTools:        true,   // MCP servers via the workspace .mcp.json the binder writes
+	SkillInjection:     true,   // native: .claude/skills/<name>/SKILL.md
+	CustomSystemPrompt: true,   // --append-system-prompt
+	// The driver implements the intercept path (control_request /
+	// can_use_tool), and it is unit-tested against a stub peer — but the real
+	// CLI does not route MCP tool permissions to us: with --permission-prompts
+	// host and a declared control channel, claude 2.1.318 still answers
+	// "you haven't granted it yet" and never emits can_use_tool. Claiming
+	// intercept would promise a decision point that never fires.
+	Approval: "none",
 }
 
 func New(opts Options) harness.Provider {
@@ -53,7 +66,20 @@ func (p *provider) Info() harness.ProviderInfo {
 }
 
 func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness.Runtime, error) {
+	// Binder-produced arguments (--bare, --append-system-prompt, ...) are
+	// definition-level and belong to this one process.
+	p.opts.Args = append(p.opts.Args, spec.Args...)
+	if spec.Model != "" {
+		// Engine-level model preference; lipstick only tells the engine what
+		// to run, it never proxies the traffic (ADR-0004).
+		p.opts.Args = append(p.opts.Args, "--model", spec.Model)
+	}
 	rt := newRuntime(p.opts, spec.WorkDir)
+	rt.env = spec.Env
+	rt.wrap = spec.Wrap
+	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
+		rt.version = v
+	}
 	if err := rt.spawn(); err != nil {
 		return nil, err
 	}

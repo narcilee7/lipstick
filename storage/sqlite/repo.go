@@ -25,6 +25,8 @@ func toSessionDTO(rec storage.SessionRecord) model.Session {
 		Name:            rec.Name,
 		Provider:        rec.Provider,
 		Model:           rec.Model,
+		RefDriver:       rec.RefDriver,
+		RefValue:        rec.RefValue,
 		CreatedAt:       toNanos(rec.CreatedAt),
 		UpdatedAt:       toNanos(rec.UpdatedAt),
 	}
@@ -37,6 +39,8 @@ func fromSessionDTO(d model.Session) storage.SessionRecord {
 		Name:            d.Name,
 		Provider:        d.Provider,
 		Model:           d.Model,
+		RefDriver:       d.RefDriver,
+		RefValue:        d.RefValue,
 		CreatedAt:       fromNanos(d.CreatedAt),
 		UpdatedAt:       fromNanos(d.UpdatedAt),
 	}
@@ -49,7 +53,7 @@ func (r sessionRepo) Upsert(ctx context.Context, rec storage.SessionRecord) erro
 		// created_at is deliberately absent: a session's birth time is
 		// immutable across updates.
 		DoUpdates: clause.AssignmentColumns([]string{
-			"agent_instance_id", "name", "provider", "model", "updated_at",
+			"agent_instance_id", "name", "provider", "model", "ref_driver", "ref_value", "updated_at",
 		}),
 	}).Create(&dto).Error
 }

@@ -95,15 +95,19 @@ type Policy struct {
 	// Enforcement selects the layer that executes the policy. When empty,
 	// backends choose their native enforcement.
 	Enforcement Enforcement `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
+	// Image names the container image for EnforcementContainer. Ignored by
+	// other backends. Empty means the backend's default (or
+	// $LIPSTICK_SANDBOX_IMAGE).
+	Image string `json:"image,omitempty" yaml:"image,omitempty"`
 }
 
-// DefaultPolicy returns the conservative default: read-only workspace with
-// no network access, enforced by the host when available.
+// DefaultPolicy returns the conservative default: read-only workspace with no
+// network access. Enforcement is left to the backend: the policy says what
+// must be true, not which mechanism makes it true (ADR-0009).
 func DefaultPolicy() Policy {
 	return Policy{
-		Filesystem:  FilesystemReadOnly,
-		Network:     NetworkOff,
-		Enforcement: EnforcementHost,
+		Filesystem: FilesystemReadOnly,
+		Network:    NetworkOff,
 	}
 }
 

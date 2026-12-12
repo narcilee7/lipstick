@@ -23,6 +23,8 @@ var payloadRegistry = map[EventType]func() any{
 	EventUsage:            func() any { return &UsagePayload{} },
 	EventSessionState:     func() any { return &SessionStatePayload{} },
 	EventAudit:            func() any { return &AuditPayload{} },
+	EventAgentMessage:     func() any { return &AgentMessagePayload{} },
+	EventContext:          func() any { return &ContextPayload{} },
 	// Ephemeral events are never persisted; text deltas still need a type for
 	// live subscribers that decode from the wire.
 	EventTextDelta:    func() any { return &TextDeltaPayload{} },

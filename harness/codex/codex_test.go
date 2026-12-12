@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/harness/conformance"
 	"github.com/lipstick-dev/lipstick/internal/transcript"
 	"github.com/lipstick-dev/lipstick/internal/transport"
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -164,7 +165,8 @@ func TestTurnRun(t *testing.T) {
 	}
 
 	want := []protocol.EventType{
-		protocol.EventToolCall, // item/started
+		protocol.EventSystemInit, // synthesized: the contract opens every run with one
+		protocol.EventToolCall,   // item/started
 		protocol.EventTextDelta,
 		protocol.EventProgress,
 		protocol.EventToolCall, // item/completed (upsert by item id)
@@ -183,8 +185,18 @@ func TestTurnRun(t *testing.T) {
 	}
 
 	params, ok := turnStart["params"].(map[string]any)
-	if !ok || params["userInput"] != "list files" {
+	if !ok {
 		t.Fatalf("turn/start params = %v", turnStart["params"])
+	}
+	// Codex 0.167 takes a typed input array; "userInput" is the old shape and
+	// fails schema validation against the installed binary.
+	input, ok := params["input"].([]any)
+	if !ok || len(input) != 1 {
+		t.Fatalf("turn/start input = %v", params["input"])
+	}
+	item, _ := input[0].(map[string]any)
+	if item["type"] != "text" || item["text"] != "list files" {
+		t.Fatalf("input item = %v", item)
 	}
 }
 
@@ -252,7 +264,9 @@ func TestApprovalFlow(t *testing.T) {
 		if req.ApprovalID != "sreq_9" || req.Title != "rm -rf dist/" {
 			t.Fatalf("approval request = %+v", req)
 		}
-	default:
+	case <-time.After(2 * time.Second):
+		// The policy decision runs asynchronously by design (a slow human
+		// must not stall the read loop), so this waits instead of sampling.
 		t.Fatal("handler not consulted")
 	}
 
@@ -298,5 +312,174 @@ func TestResume(t *testing.T) {
 	sess := sr.sess
 	if ref := sess.Ref(); ref.Value != "thr_old" {
 		t.Fatalf("ref = %+v", ref)
+	}
+}
+
+// Codex binds a workspace per thread, so a session's workspace must reach
+// thread/start even though the app-server process is shared.
+func TestNewSessionUsesSessionWorkspace(t *testing.T) {
+	rt, srv := newFakeServer(t, nil)
+	ctx := context.Background()
+
+	done := make(chan error, 1)
+	go func() { done <- rt.handshake(ctx) }()
+	initReq := srv.expectRequest(t, "initialize")
+	srv.respond(t, initReq, json.RawMessage(`{"userAgent":"codex"}`))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	sessCh := make(chan error, 1)
+	go func() {
+		_, err := rt.NewSession(ctx, harness.SessionSpec{
+			ID: "s1", WorkDir: "/tmp/agent-world", SystemPrompt: "be careful",
+		})
+		sessCh <- err
+	}()
+	req := srv.expectRequest(t, "thread/start")
+	params, _ := req["params"].(map[string]any)
+	if params["cwd"] != "/tmp/agent-world" {
+		t.Fatalf("thread/start cwd = %v, want the session workspace", params["cwd"])
+	}
+	// The persona travels through Codex's native instructions channel.
+	if params["developerInstructions"] != "be careful" {
+		t.Fatalf("developerInstructions = %v", params["developerInstructions"])
+	}
+	srv.respond(t, req, json.RawMessage(`{"thread":{"id":"thr_1"}}`))
+	if err := <-sessCh; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCapabilitiesMatchWiring(t *testing.T) {
+	conformance.VerifyClaims(t, capabilities, newRuntime("/work", nil), &session{rt: newRuntime("/work", nil), threadID: "t"})
+	if capabilities.SessionFork {
+		if _, ok := any(&runtime{}).(harness.Forkable); !ok {
+			t.Fatal("claims session fork without Forkable")
+		}
+	}
+	if capabilities.SandboxPolicyInjection {
+		if _, ok := any(&session{}).(harness.SandboxConfigurable); !ok {
+			t.Fatal("claims sandboxPolicy injection without SandboxConfigurable")
+		}
+	}
+}
+
+// The engine is the authority on its own version: the handshake must replace
+// the driver's guess.
+func TestAbsorbInitializeReadsServerVersion(t *testing.T) {
+	rt := newRuntime("/work", nil)
+	rt.absorbInitialize(json.RawMessage(`{"serverInfo":{"name":"codex","version":"0.9.1"}}`))
+	if rt.version != "0.9.1" {
+		t.Fatalf("version = %q", rt.version)
+	}
+	rt.absorbInitialize(json.RawMessage(`{"version":"0.10.0"}`))
+	if rt.version != "0.10.0" {
+		t.Fatalf("version = %q", rt.version)
+	}
+	rt.absorbInitialize(json.RawMessage(`not json`))
+	if rt.version != "0.10.0" {
+		t.Fatalf("garbage overwrote a known version: %q", rt.version)
+	}
+}
+
+// A translated sandbox policy travels on turn/start, in the tagged-enum shape
+// published by `codex app-server generate-json-schema`.
+func TestSandboxPolicyIsSentOnTurnStart(t *testing.T) {
+	rt, srv := newFakeServer(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	handshakeDone := make(chan error, 1)
+	go func() { handshakeDone <- rt.handshake(ctx) }()
+	initReq := srv.expectRequest(t, "initialize")
+	srv.respond(t, initReq, json.RawMessage(`{"userAgent":"codex"}`))
+	if err := <-handshakeDone; err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+
+	policy := map[string]any{
+		"type":          "workspaceWrite",
+		"networkAccess": false,
+		"writableRoots": []string{"/work"},
+	}
+	sessCh := make(chan sessionResult, 1)
+	go func() {
+		s, err := rt.NewSession(ctx, harness.SessionSpec{ID: "s1", Sandbox: policy})
+		sessCh <- sessionResult{s, err}
+	}()
+	threadReq := srv.expectRequest(t, "thread/start")
+	srv.respond(t, threadReq, json.RawMessage(`{"thread":{"id":"thr_1","cwd":"/work"}}`))
+	sr := <-sessCh
+	if sr.err != nil {
+		t.Fatal(sr.err)
+	}
+
+	runCh := make(chan runResult, 1)
+	go func() {
+		r, err := sr.sess.Run(ctx, protocol.Input{Messages: []protocol.Message{{
+			Role:    "user",
+			Content: []protocol.Block{{Type: protocol.BlockText, Text: "go"}},
+		}}})
+		runCh <- runResult{r, err}
+	}()
+	turnStart := srv.expectRequest(t, "turn/start")
+	params, _ := turnStart["params"].(map[string]any)
+	got, ok := params["sandboxPolicy"].(map[string]any)
+	if !ok {
+		t.Fatalf("turn/start params = %v", params)
+	}
+	if got["type"] != "workspaceWrite" || got["networkAccess"] != false {
+		t.Fatalf("sandboxPolicy = %v", got)
+	}
+	roots, _ := got["writableRoots"].([]any)
+	if len(roots) != 1 || roots[0] != "/work" {
+		t.Fatalf("writableRoots = %v", got["writableRoots"])
+	}
+
+	srv.respond(t, turnStart, json.RawMessage(`{}`))
+	rr := <-runCh
+	if rr.err != nil {
+		t.Fatal(rr.err)
+	}
+	srv.send(t, `{"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}`)
+	for range rr.run.Events() {
+	}
+	_, _ = rr.run.Wait()
+}
+
+// "allow_session" maps onto Codex's own amendment mechanism: the proposal rides
+// on the request, so the driver never invents a parallel policy layer.
+func TestDecisionToWireUsesNativeAmendments(t *testing.T) {
+	if got := decisionToWire(protocol.DecisionAllowOnce, nil); got != "accept" {
+		t.Fatalf("allow_once = %v", got)
+	}
+	if got := decisionToWire(protocol.DecisionDeny, nil); got != "decline" {
+		t.Fatalf("deny = %v", got)
+	}
+
+	execOnly := json.RawMessage(`{"proposedExecpolicyAmendment":["git status","git log"]}`)
+	got, ok := decisionToWire(protocol.DecisionAllowSession, execOnly).(map[string]any)
+	if !ok {
+		t.Fatalf("execpolicy decision = %T", decisionToWire(protocol.DecisionAllowSession, execOnly))
+	}
+	amendment, _ := got["acceptWithExecpolicyAmendment"].(map[string]any)
+	rules, _ := amendment["execpolicy_amendment"].([]string)
+	if len(rules) != 2 || rules[0] != "git status" {
+		t.Fatalf("execpolicy amendment = %v", got)
+	}
+
+	netOnly := json.RawMessage(`{"proposedNetworkPolicyAmendment":{"host":"api.example.com","action":"allow"}}`)
+	got, ok = decisionToWire(protocol.DecisionAllowSession, netOnly).(map[string]any)
+	if !ok {
+		t.Fatalf("network decision = %T", got)
+	}
+	if _, ok := got["applyNetworkPolicyAmendment"]; !ok {
+		t.Fatalf("network amendment = %v", got)
+	}
+
+	none := decisionToWire(protocol.DecisionAllowSession, json.RawMessage(`{}`))
+	if none != "acceptForSession" {
+		t.Fatalf("no proposal = %v", none)
 	}
 }

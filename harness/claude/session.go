@@ -44,6 +44,12 @@ var _ harness.Interruptible = (*session)(nil)
 
 func contentBlocks(input protocol.Input) []map[string]any {
 	var out []map[string]any
+	if harness.HasContext(input) {
+		// Assembled world-state is per-turn material, so it travels as a
+		// text block ahead of the user's own content rather than through
+		// --append-system-prompt (which is fixed at process start).
+		out = append(out, map[string]any{"type": "text", "text": harness.PromptText(protocol.Input{Context: input.Context})})
+	}
 	for _, m := range input.Messages {
 		for _, b := range m.Content {
 			switch b.Type {
