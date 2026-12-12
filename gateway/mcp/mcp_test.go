@@ -1,9 +1,11 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -308,5 +310,113 @@ func TestTransportParsing(t *testing.T) {
 func TestNewRequiresRegistry(t *testing.T) {
 	if _, err := mcp.New(nil, mcp.Identity{}); err == nil {
 		t.Fatal("nil registry accepted")
+	}
+}
+
+// The socket is the transport the run path actually uses: the harness leaves a
+// bridge process behind and that process dials this listener.
+// shortSocket returns a Unix socket path that fits the platform limit; a
+// t.TempDir() path on macOS is already too long for bind(2).
+func shortSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "lip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+	return filepath.Join(dir, "mcp.sock")
+}
+
+func TestSocketIngressServesLiveRegistry(t *testing.T) {
+	reg := registryWithTools(t)
+	srv, err := mcp.New(reg, mcp.Identity{Name: "lipstick", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := shortSocket(t)
+	ln, err := mcp.Listen(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { _ = srv.ServeListener(ctx, ln) }()
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "bridge", Version: "test"}, nil)
+	session, err := client.Connect(ctx, &sdkmcp.IOTransport{Reader: conn, Writer: conn}, nil)
+	if err != nil {
+		t.Fatalf("connect over socket: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	res, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name: "echo", Arguments: map[string]any{"msg": "via socket"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("call failed: %+v", res.Content)
+	}
+	if text, ok := res.Content[0].(*sdkmcp.TextContent); !ok || text.Text != "echo: via socket" {
+		t.Fatalf("content = %#v", res.Content[0])
+	}
+	if !mcp.Reachable(socket) {
+		t.Fatal("socket does not answer")
+	}
+}
+
+// Bridge is byte plumbing, not MCP logic: verify the framing passes through
+// and that EOF on stdin ends the bridge instead of hanging the harness.
+func TestBridgePassesBytesBothWays(t *testing.T) {
+	socket := shortSocket(t)
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("pong"))
+	}()
+
+	var out bytes.Buffer
+	in := strings.NewReader("ping")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mcp.Bridge(ctx, socket, in, &out); err != nil {
+		t.Fatalf("bridge: %v", err)
+	}
+	<-serverDone
+	if out.String() != "pong" {
+		t.Fatalf("out = %q", out.String())
+	}
+}
+
+func TestBridgeMissingUpstreamFailsLoudly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := mcp.Bridge(ctx, filepath.Join(t.TempDir(), "nope.sock"), strings.NewReader(""), io.Discard)
+	if err == nil {
+		t.Fatal("expected an error for a missing upstream")
 	}
 }

@@ -15,3 +15,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0008](./0008-tui-components.md) | TUI 组件独立为 components/：组合 Charm 栈，不自造终端轮子 | accepted |
 | [0009](./0009-environment-and-sandbox.md) | Environment 与 Sandbox：能力源/Placement 分离、会话级策略与 enforcement 正交、双执行语境 | accepted |
 | [0011](./0011-turn-context-assembly.md) | 每轮上下文装配：`assembly` 契约 + memory 检索/记录闭环，静态投影之外的动态一半 | accepted |
+| [0012](./0012-tool-plane.md) | 工具面闭环：环境 → 工具目录 → MCP ingress，socket + stdio 桥，MCP 放置属 Profile 数据 | accepted |

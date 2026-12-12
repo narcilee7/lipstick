@@ -72,11 +72,6 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown harness %q (known: %s)", harnessName, strings.Join(knownHarnesses(), ", "))
 	}
-	plan, err := binder.Bind(def.Dir, snap, profile, binder.WithStrictIsolation(def.IsStrict()))
-	if err != nil {
-		return "", err
-	}
-
 	stateDir, err := resolveStateDir(in.StateDir)
 	if err != nil {
 		return "", err
@@ -94,19 +89,54 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	if werr := os.MkdirAll(workspace, 0o755); werr != nil {
 		return "", fmt.Errorf("create workspace: %w", werr)
 	}
+
+	// The tool plane's socket is part of the projection: the harness config
+	// has to name the exact socket the ingress will bind. It lives in the
+	// temp directory, not the state directory, because Unix socket paths are
+	// capped at ~100 bytes and state paths are user-chosen; the socket is
+	// ephemeral, while everything durable already lives under stateDir.
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve executable: %w", err)
+	}
+	socketPath := filepath.Join(os.TempDir(), fmt.Sprintf("lipstick-%d-%d.sock", os.Getpid(), time.Now().UnixNano()%1_000_000))
+	mcpServers := []binder.MCPServer{{
+		Name:    "lipstick",
+		Command: exe,
+		Args:    []string{"mcp", "--stdio", "--upstream", socketPath},
+	}}
+
+	plan, err := binder.Bind(def.Dir, snap, profile,
+		binder.WithStrictIsolation(def.IsStrict()),
+		binder.WithMCPServers(mcpServers),
+	)
+	if err != nil {
+		return "", err
+	}
+
+	// Dry-run describes the plan without touching the workspace: writing the
+	// projection is the first side effect of a real run.
+	if in.DryRun {
+		return "", r.describe(in, workspace, harnessName, snap.Digest, plan)
+	}
 	if werr := binder.Write(workspace, plan); werr != nil {
 		return "", werr
 	}
 
 	// The report goes to stderr before anything runs: a user choosing an
-	// engine must see what this engine cannot carry. In dry-run it is printed
-	// once, by describe, as part of the projection.
-	if in.DryRun {
-		return "", r.describe(in, workspace, harnessName, snap.Digest, plan)
-	}
+	// engine must see what this engine cannot carry.
 	if !plan.Report.Empty() {
 		fmt.Fprintln(r.Err, plan.Report.String())
 	}
+
+	// Start the ingress before the harness: a harness that connects before
+	// the socket exists reports "MCP unavailable" and silently loses its
+	// tools.
+	plane, err := startToolPlane(ctx, workspace, socketPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = plane.Close(context.Background()) }()
 
 	provider, err := newProvider(harnessName, in.Binary)
 	if err != nil {

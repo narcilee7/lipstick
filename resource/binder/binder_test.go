@@ -1,6 +1,7 @@
 package binder_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,4 +325,71 @@ func findItem(items []resource.Item, key string) *resource.Item {
 		}
 	}
 	return nil
+}
+
+// MCP placement is engine data, like every other resource: a workspace-level
+// config file gets the declaration, an engine without one gets a lossy report.
+func TestMCPServersDeclaredPerEngine(t *testing.T) {
+	dir, snap := load(t)
+	servers := []binder.MCPServer{{
+		Name:    "lipstick",
+		Command: "/usr/local/bin/lipstick",
+		Args:    []string{"mcp", "--stdio", "--upstream", "/tmp/mcp.sock"},
+	}}
+
+	claude, _ := binder.ProfileFor("claude")
+	plan, err := binder.Bind(dir, snap, claude, binder.WithMCPServers(servers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, ok := fileOf(plan, ".mcp.json")
+	if !ok {
+		t.Fatalf("claude plan lacks .mcp.json: %v", paths(plan))
+	}
+	if file.Mode != 0o600 {
+		t.Fatalf("mcp config mode = %o", file.Mode)
+	}
+	var decoded struct {
+		Servers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(file.Content, &decoded); err != nil {
+		t.Fatalf("config is not JSON: %v", err)
+	}
+	got, ok := decoded.Servers["lipstick"]
+	if !ok || got.Command != "/usr/local/bin/lipstick" || len(got.Args) != 4 {
+		t.Fatalf("server = %+v", got)
+	}
+	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementNative {
+		t.Fatalf("report item = %+v", item)
+	}
+
+	// Codex declares MCP servers outside the workspace; saying so beats
+	// pretending the tools are reachable.
+	codex, _ := binder.ProfileFor("codex")
+	plan, err = binder.Bind(dir, snap, codex, binder.WithMCPServers(servers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fileOf(plan, ".mcp.json"); ok {
+		t.Fatal("codex has no workspace MCP file; a config was fabricated")
+	}
+	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementLossy {
+		t.Fatalf("report item = %+v", item)
+	}
+
+	// Strict isolation turns MCP discovery off, so the declaration would be
+	// dead weight in the workspace.
+	plan, err = binder.Bind(dir, snap, claude, binder.WithMCPServers(servers), binder.WithStrictIsolation(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fileOf(plan, ".mcp.json"); ok {
+		t.Fatal("strict isolation still wrote a discoverable MCP config")
+	}
+	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementEmulated {
+		t.Fatalf("report item = %+v", item)
+	}
 }

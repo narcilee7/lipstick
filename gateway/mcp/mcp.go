@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -97,31 +98,49 @@ func (s *Server) RunStdio(ctx context.Context) error {
 	return s.SDKServer().Run(ctx, &sdkmcp.StdioTransport{})
 }
 
+// Listen creates the Unix socket the ingress serves on.
+//
+// It is split from Serve so a caller can know the socket is bound before it
+// spawns the harness that will connect to it: a harness that races the bind
+// reports "MCP server unavailable" and the tools silently never exist.
+func Listen(socketPath string) (net.Listener, error) {
+	if socketPath == "" {
+		return nil, errors.New("mcp: socket path is required")
+	}
+	// Unix socket paths are capped (104 bytes on macOS, 108 on Linux). A deep
+	// state directory otherwise fails with the unhelpful "invalid argument".
+	if len(socketPath) > 100 {
+		return nil, fmt.Errorf("mcp: socket path is %d bytes, too long for a Unix socket (max 100): %s", len(socketPath), socketPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
+		return nil, fmt.Errorf("mcp: create socket dir: %w", err)
+	}
+	// A stale socket from a killed process would block the bind.
+	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("mcp: remove stale socket: %w", err)
+	}
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: listen: %w", err)
+	}
+	// The socket is owner-only: only the account running lipstick may hand
+	// its tools to a harness.
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("mcp: chmod socket: %w", err)
+	}
+	return ln, nil
+}
+
 // Serve listens on a Unix socket and serves MCP to each connection.
 //
 // A Unix socket rather than a port: the ingress is local-only by design, file
 // permissions carry the access control, and there is no port to collide with or
 // expose.
 func (s *Server) Serve(ctx context.Context, socketPath string) error {
-	if socketPath == "" {
-		return errors.New("mcp: socket path is required")
-	}
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
-		return fmt.Errorf("mcp: create socket dir: %w", err)
-	}
-	// A stale socket from a killed process would block the bind.
-	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("mcp: remove stale socket: %w", err)
-	}
-	ln, err := net.Listen("unix", socketPath)
+	ln, err := Listen(socketPath)
 	if err != nil {
-		return fmt.Errorf("mcp: listen: %w", err)
-	}
-	// The socket is owner-only: only the account running lipstick may hand
-	// its tools to a harness.
-	if err := os.Chmod(socketPath, 0o600); err != nil {
-		_ = ln.Close()
-		return fmt.Errorf("mcp: chmod socket: %w", err)
+		return err
 	}
 	defer func() { _ = ln.Close() }()
 
@@ -130,6 +149,54 @@ func (s *Server) Serve(ctx context.Context, socketPath string) error {
 		_ = ln.Close()
 	}()
 	return s.ServeListener(ctx, ln)
+}
+
+// Bridge connects a harness's stdio to an ingress socket, passing MCP framing
+// through unchanged.
+//
+// Every harness understands stdio MCP; almost none understand a Unix socket.
+// Bridging in a child process (`lipstick mcp --stdio --upstream <socket>`) is
+// what lets one live registry serve several engines without each of them
+// needing a socket transport. No protocol code lives here on purpose: the bytes
+// are already MCP.
+func Bridge(ctx context.Context, socketPath string, in io.Reader, out io.Writer) error {
+	if socketPath == "" {
+		return errors.New("mcp: upstream socket path is required")
+	}
+	conn, err := net.Dial("unix", socketPath)
+	if err != nil {
+		return fmt.Errorf("mcp: dial upstream %s: %w", socketPath, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// stdin -> socket. When stdin closes the harness is done sending, but the
+	// server may still have a final response in flight: half-close and let the
+	// other direction drain instead of tearing the connection down.
+	go func() {
+		_, _ = io.Copy(conn, in)
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
+
+	outDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(out, conn)
+		outDone <- err
+	}()
+
+	// Ending on the first direction to finish would drop the response to the
+	// harness's last request (the flake we just fixed in runwatch, one layer
+	// down), so wait for the server side to close.
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-outDone:
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("mcp: bridge: %w", err)
+		}
+		return nil
+	}
 }
 
 // ServeListener serves MCP on any listener, one SDK server per accepted

@@ -13,6 +13,7 @@
 package binder
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -122,6 +123,7 @@ type Option func(*bindOptions)
 
 type bindOptions struct {
 	strict bool
+	mcp    []MCPServer
 }
 
 // WithStrictIsolation disables the engine's ambient discovery (Claude Code's
@@ -129,6 +131,23 @@ type bindOptions struct {
 // restricts auth; a definition opts in explicitly.
 func WithStrictIsolation(strict bool) Option {
 	return func(o *bindOptions) { o.strict = strict }
+}
+
+// MCPServer is one tool server the harness should connect to. The binder does
+// not care where it comes from (environment, definition, host); it only knows
+// how each engine declares one.
+type MCPServer struct {
+	Name    string
+	Command string
+	Args    []string
+	Env     map[string]string
+}
+
+// WithMCPServers asks the binder to declare these servers for engines that
+// take a workspace-level MCP config file. Engines without one get a lossy
+// placement in the report, never a silent no-op.
+func WithMCPServers(servers []MCPServer) Option {
+	return func(o *bindOptions) { o.mcp = servers }
 }
 
 // Plan is what the binder decided to do. Everything here is deterministic from
@@ -178,6 +197,7 @@ func Bind(srcDir string, snap resource.Snapshot, p Profile, opts ...Option) (Pla
 	placeKnowledge(snap, p, &plan, &context)
 	placeContext(snap, p, &plan, &context)
 	placeOpaque(snap, p, &plan)
+	placeMCP(p, &plan, o.mcp, o.strict)
 
 	// Where the assembled context lands depends on isolation:
 	//   - ambient + a system-prompt flag: the file is read by the engine, so
@@ -373,6 +393,64 @@ func placeOpaque(snap resource.Snapshot, p Profile, plan *Plan) {
 			Note: "opened by the environment layer for this session",
 		})
 	}
+}
+
+// placeMCP declares tool servers in the engine's workspace-level config file.
+//
+// The config is data (Profile.MCPFile), so adding an engine means declaring
+// where it reads MCP servers, not branching inside the binder. When there is no
+// such file the servers are reported lossy: an agent silently missing its tools
+// is worse than an agent that was told its tools are unavailable.
+func placeMCP(p Profile, plan *Plan, servers []MCPServer, strict bool) {
+	if len(servers) == 0 {
+		return
+	}
+	for _, s := range servers {
+		item := resource.Item{Resource: "tool/" + s.Name}
+		switch {
+		case p.MCPFile == "":
+			item.Placement = resource.PlacementLossy
+			item.Note = "this engine declares MCP servers in its own configuration, outside the workspace; " +
+				"lipstick started the server but did not wire it"
+		case strict:
+			item.Placement = resource.PlacementEmulated
+			item.Note = "strict isolation disables MCP discovery; the server is running but unreachable"
+		default:
+			item.Placement = resource.PlacementNative
+			item.Note = "declared in " + p.MCPFile
+		}
+		plan.Report.Items = append(plan.Report.Items, item)
+	}
+	if p.MCPFile == "" || strict {
+		return
+	}
+
+	type entry struct {
+		Command string            `json:"command"`
+		Args    []string          `json:"args,omitempty"`
+		Env     map[string]string `json:"env,omitempty"`
+	}
+	file := struct {
+		Servers map[string]entry `json:"mcpServers"`
+	}{Servers: make(map[string]entry, len(servers))}
+	for _, s := range servers {
+		if s.Name == "" || s.Command == "" {
+			continue
+		}
+		file.Servers[s.Name] = entry{Command: s.Command, Args: s.Args, Env: s.Env}
+	}
+	if len(file.Servers) == 0 {
+		return
+	}
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return // structurally impossible: the shape contains only strings
+	}
+	plan.Files = append(plan.Files, resource.File{
+		RelPath: p.MCPFile,
+		Content: append(data, '\n'),
+		Mode:    0o600, // the file names executable tool servers; not world-readable
+	})
 }
 
 func findFile(files []resource.File, relPath string) (resource.File, bool) {
