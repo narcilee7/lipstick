@@ -14,11 +14,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/serve"
 	"github.com/lipstick-dev/lipstick/channel"
 	"github.com/lipstick-dev/lipstick/channel/feishu"
 	"github.com/lipstick-dev/lipstick/channel/telegram"
+	"github.com/lipstick-dev/lipstick/compose"
 )
 
 func newServeCmd() *cobra.Command {
@@ -64,7 +64,7 @@ func newServeCmd() *cobra.Command {
 			defer stop()
 
 			return serve.Run(ctx, serve.Config{
-				Options: pipeline.Options{
+				Options: compose.Options{
 					AgentDir:  agentDir,
 					Harness:   harnessName,
 					Binary:    binary,

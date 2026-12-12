@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/storage/sqlite"
 )
@@ -22,13 +22,13 @@ var ErrUnknownSession = errors.New("serve: unknown session")
 
 type entry struct {
 	ready chan struct{}
-	sess  *pipeline.Session
+	sess  *compose.Session
 	err   error
 }
 
 type manager struct {
 	ctx  context.Context
-	base pipeline.Options
+	base compose.Options
 	db   *sqlite.DB
 
 	// dispatch forwards a session's events to the gateway. Set once, before
@@ -90,7 +90,7 @@ func (m *manager) Subscribe(sessionID string) (<-chan protocol.Event, func(), er
 	return ch, release, nil
 }
 
-func newManager(ctx context.Context, base pipeline.Options, db *sqlite.DB) *manager {
+func newManager(ctx context.Context, base compose.Options, db *sqlite.DB) *manager {
 	return &manager{
 		ctx:     ctx,
 		base:    base,
@@ -132,7 +132,7 @@ func (m *manager) Resolve(ctx context.Context, sessionID, approvalID string, dec
 
 // session returns the live session for a conversation, starting exactly one
 // even when several inbound messages race on first contact.
-func (m *manager) session(ctx context.Context, sessionID string) (*pipeline.Session, error) {
+func (m *manager) session(ctx context.Context, sessionID string) (*compose.Session, error) {
 	m.mu.Lock()
 	if e, ok := m.entries[sessionID]; ok {
 		m.mu.Unlock()
@@ -150,9 +150,9 @@ func (m *manager) session(ctx context.Context, sessionID string) (*pipeline.Sess
 	opts := m.base
 	opts.SessionID = sessionID
 	opts.Prompt = "" // the surface submits each turn
-	prep, err := pipeline.Prepare(opts)
+	prep, err := compose.Prepare(opts)
 	if err == nil {
-		e.sess, err = pipeline.Start(m.ctx, prep, opts)
+		e.sess, err = compose.Start(m.ctx, prep, opts)
 	}
 	e.err = err
 	close(e.ready)
@@ -170,7 +170,7 @@ func (m *manager) session(ctx context.Context, sessionID string) (*pipeline.Sess
 	return e.sess, nil
 }
 
-func (m *manager) forward(sessionID string, sess *pipeline.Session) {
+func (m *manager) forward(sessionID string, sess *compose.Session) {
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -191,7 +191,7 @@ func (m *manager) forward(sessionID string, sess *pipeline.Session) {
 // sandbox, tool socket and harness process.
 func (m *manager) Close(ctx context.Context) {
 	m.mu.Lock()
-	sessions := make([]*pipeline.Session, 0, len(m.entries))
+	sessions := make([]*compose.Session, 0, len(m.entries))
 	for _, e := range m.entries {
 		<-e.ready
 		if e.sess != nil {

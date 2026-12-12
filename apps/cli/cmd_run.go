@@ -1,7 +1,7 @@
 package main
 
 // The run command is only argument parsing and presentation. What a run *is*
-// lives in internal/pipeline so a daemon can compose the same thing without a
+// lives in compose so a daemon can compose the same thing without a
 // terminal; what a run *looks like* lives in render.go.
 
 import (
@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/compose"
 )
 
 // runInput is everything `lipstick run` needs, separated from flags so the
@@ -40,8 +40,8 @@ type runner struct {
 	In  io.Reader
 }
 
-func (in runInput) options() pipeline.Options {
-	return pipeline.Options{
+func (in runInput) options() compose.Options {
+	return compose.Options{
 		AgentDir:      in.AgentDir,
 		Harness:       in.Harness,
 		Binary:        in.Binary,
@@ -59,7 +59,7 @@ func (in runInput) options() pipeline.Options {
 // carry, start the pipeline, render the turn, close.
 func (r runner) run(ctx context.Context, in runInput) (sid string, err error) {
 	opts := in.options()
-	prep, err := pipeline.Prepare(opts)
+	prep, err := compose.Prepare(opts)
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +78,7 @@ func (r runner) run(ctx context.Context, in runInput) (sid string, err error) {
 		fmt.Fprintln(r.Err, proj.Report.String())
 	}
 
-	sess, err := pipeline.Start(ctx, prep, opts)
+	sess, err := compose.Start(ctx, prep, opts)
 	if err != nil {
 		return "", err
 	}

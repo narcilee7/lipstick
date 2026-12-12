@@ -1,4 +1,4 @@
-// Package pipeline composes one run: definition → resource projection →
+// Package compose assembles one run: definition → resource projection →
 // sandbox → tool plane → memory → host session.
 //
 // It is deliberately not a command layer. Flags, terminal rendering, approval
@@ -12,7 +12,7 @@
 // environment + gateway/mcp (tools), memory (continuity), host (sessions).
 // Nothing in this file is allowed to grow behavior of its own — if a step needs
 // to do more than wire, it belongs in the package that owns it.
-package pipeline
+package compose
 
 import (
 	"context"
@@ -23,10 +23,10 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/agent"
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
+	"github.com/lipstick-dev/lipstick/state"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 

@@ -1,4 +1,4 @@
-package pipeline
+package compose
 
 // The tool plane is what gives a run hands: every environment session
 // contributes tools to one capability registry, and the MCP ingress serves that

@@ -1,7 +1,7 @@
 # ADR-0015：CLI 分层 —— 命令、组合、呈现、状态各归其位
 
 - 日期：2026-12-12
-- 状态：accepted
+- 状态：accepted（分层模型仍有效；"pipeline 留在 apps/cli/internal" 的归属被 [ADR-0025](./0025-composition-core.md) 取代）
 - 关联：[ADR-0002](./0002-apps-layout.md)、[ADR-0011](./0011-turn-context-assembly.md)、[ADR-0012](./0012-tool-plane.md)、[ADR-0013](./0013-sandbox-enforcement.md)
 
 ## 背景

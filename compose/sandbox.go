@@ -1,4 +1,4 @@
-package pipeline
+package compose
 
 // Sandbox wiring: the definition's policy becomes either a process wrapper
 // (host OS primitives or a container runtime) or a harness-native policy

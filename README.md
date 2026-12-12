@@ -11,9 +11,10 @@ The composable agent framework. Any harness, any environment, any interface.
 根目录是框架本体（可被外部 Go 程序 import 的领域与契约包）；`apps/` 是 lipstick 自己的产品交付层，全部共享同一套服务：
 
 ```
-apps/cli/     # CLI binary：cmd_*.go 只管解析，internal/pipeline 负责组合，render.go 负责终端呈现
-apps/cli/internal/serve/    # daemon：gateway 驱动 pipeline，每会话一个 Session
-apps/cli/internal/state/   # 状态目录、DB 路径、名称消毒（命令与 pipeline 共用）
+compose/      # 组合核心（根包，可嵌入）：定义 → 投影 → 沙箱 → 工具面 → memory → host
+state/        # 状态目录、DB 路径、名称消毒（compose 与命令共用）
+apps/cli/     # CLI binary：cmd_*.go 只管解析，render.go 负责终端呈现
+apps/cli/internal/serve/    # daemon：gateway 驱动 compose，每会话一个 Session
 components/   # 可复用 TUI 组件（theme/transcript/composer/approval/status/tui）
 ```
 
@@ -50,7 +51,7 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 - **TUI 组件层**：`components/`（[README](components/README.md)）——事件→时间线投影、审批面板、输入、状态栏与根模型，组合 Bubble Tea v2 / Bubbles / Lipgloss / Glamour，无 TTY 可测（[ADR-0008](documents/decisions/0008-tui-components.md)）。
 - **Daemon 完整性**：跨重启续接（[ADR-0018](documents/decisions/0018-session-resume.md)，持久化 driver `SessionRef`）；dreaming 调度（[ADR-0019](documents/decisions/0019-dreaming.md)，默认 Dreamer 走同一 pipeline 的后台 run）；HTTP/SSE 面（[ADR-0020](documents/decisions/0020-http-face.md)，回放 + live + 发送 + 审批，token/loopback）。
 - **Serve**（[ADR-0017](documents/decisions/0017-serve.md)）：`lipstick serve` 由 gateway 驱动同一套 pipeline——IM 入站变 turn、回答与审批经 channel 出站、按钮/`/pair` 回执解析审批；`--owner` 预绑定、未知身份走 pairing、超时自动 decline。
-- **TUI 接入**（[ADR-0016](documents/decisions/0016-tui-surface.md)）：`lipstick tui` 与 `run` 共用 `internal/pipeline`；`pipeline.Session` 结构上满足 `tui.Controller`（Submit/Interrupt/Resolve），事件流是同一条 `protocol.Event`，命令层只做 alt-screen 与提示输出。
+- **TUI 接入**（[ADR-0016](documents/decisions/0016-tui-surface.md)）：`lipstick tui` 与 `run` 共用根包 `compose`；`compose.Session` 结构上满足 `tui.Controller`（Submit/Interrupt/Resolve），事件流是同一条 `protocol.Event`，命令层只做 alt-screen 与提示输出。
 - **Context Assembly**（[ADR-0011](documents/decisions/0011-turn-context-assembly.md)）：`assembly`（每轮世界状态：Fragment/优先级/字节预算/确定性排序/截断与丢弃可审计，provider 失败降级不失败 turn）；`memory.Provider` + `memory.Recorder` 把检索与 turn 落库接成闭环；`protocol.Input.Context` + `harness.PromptText` 让上下文经各引擎原生 prompt 通道进入；`context` durable 事件记录本轮装配了什么、丢了什么。
 - **存储**：`storage`（按聚合拆分的端口 + 显式事务）、`storage/mem`、`storage/sqlite`（GORM 管元数据、事件日志显式 SQL、goose 迁移，纯 Go 无 cgo），全部跑同一套 conformance。
 

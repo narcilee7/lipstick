@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/serve"
 	"github.com/lipstick-dev/lipstick/channel"
 	channelfake "github.com/lipstick-dev/lipstick/channel/fake"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -79,7 +79,7 @@ func TestServeAnswersInboundOnChannel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
-			Options:       pipeline.Options{AgentDir: dir, StateDir: state, Version: "test"},
+			Options:       compose.Options{AgentDir: dir, StateDir: state, Version: "test"},
 			Channels:      []channel.Channel{ch},
 			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
 			Notify:        &log,
@@ -124,7 +124,7 @@ func TestServeRejectsUnpairedIdentity(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
-			Options:       pipeline.Options{AgentDir: dir, StateDir: state, Version: "test"},
+			Options:       compose.Options{AgentDir: dir, StateDir: state, Version: "test"},
 			Channels:      []channel.Channel{ch},
 			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
 			Notify:        &log,
@@ -206,7 +206,7 @@ func TestDreamingRunsOnInterval(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
-			Options:       pipeline.Options{AgentDir: dir, StateDir: state, Version: "test"},
+			Options:       compose.Options{AgentDir: dir, StateDir: state, Version: "test"},
 			Channels:      []channel.Channel{ch},
 			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
 			DreamEvery:    50 * time.Millisecond,

@@ -14,15 +14,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
 	"github.com/lipstick-dev/lipstick/components/tui"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
 // tuiController adapts a pipeline session to the component shell's Controller.
 // The shell identifies sessions by id; a pipeline Session already is one, so
 // the id arguments are redundant here.
-type tuiController struct{ sess *pipeline.Session }
+type tuiController struct{ sess *compose.Session }
 
 // The shell's Controller is satisfied structurally; the assertion makes the
 // dependency visible and fails at compile time if either side drifts.
@@ -82,7 +82,7 @@ func newTUICmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
-			opts := pipeline.Options{
+			opts := compose.Options{
 				AgentDir:  agentDir,
 				Harness:   harness,
 				Binary:    binary,
@@ -91,13 +91,13 @@ func newTUICmd() *cobra.Command {
 				Workspace: workspace,
 				Version:   version,
 			}
-			prep, err := pipeline.Prepare(opts)
+			prep, err := compose.Prepare(opts)
 			if err != nil {
 				return err
 			}
 			proj := prep.Projection()
 
-			sess, err := pipeline.Start(ctx, prep, opts)
+			sess, err := compose.Start(ctx, prep, opts)
 			if err != nil {
 				return err
 			}

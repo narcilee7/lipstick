@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -30,14 +30,14 @@ const DefaultDreamTimeout = 5 * time.Minute
 // HarnessDreamer consolidates memory by running the agent's harness once with a
 // strict JSON-only prompt, then parsing the proposal.
 type HarnessDreamer struct {
-	base    pipeline.Options
+	base    compose.Options
 	log     io.Writer
 	timeout time.Duration
 }
 
 // NewHarnessDreamer builds the default dreamer. base should carry AgentDir,
 // Harness/Binary and StateDir; the per-run prompt and session id are set here.
-func NewHarnessDreamer(base pipeline.Options, log io.Writer) *HarnessDreamer {
+func NewHarnessDreamer(base compose.Options, log io.Writer) *HarnessDreamer {
 	if log == nil {
 		log = io.Discard
 	}
@@ -58,14 +58,14 @@ func (d *HarnessDreamer) Consolidate(ctx context.Context, req memory.DreamReques
 	opts.Registry = nil
 	opts.EventLog = nil
 
-	prep, err := pipeline.Prepare(opts)
+	prep, err := compose.Prepare(opts)
 	if err != nil {
 		return memory.Consolidation{}, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
 
-	sess, err := pipeline.Start(runCtx, prep, opts)
+	sess, err := compose.Start(runCtx, prep, opts)
 	if err != nil {
 		return memory.Consolidation{}, err
 	}

@@ -1,4 +1,4 @@
-package pipeline
+package compose
 
 import (
 	"github.com/lipstick-dev/lipstick/agent"

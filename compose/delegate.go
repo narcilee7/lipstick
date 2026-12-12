@@ -1,4 +1,4 @@
-package pipeline
+package compose
 
 // Delegation: registering an ACP agent as a tool of our own agent.
 //

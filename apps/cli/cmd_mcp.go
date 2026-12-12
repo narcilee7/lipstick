@@ -2,7 +2,7 @@ package main
 
 // The MCP command has two roles, both transports rather than product logic:
 // serve the registry (stdio/socket), or bridge a harness's stdio to a live
-// ingress socket. The live registry belongs to a run (see internal/pipeline).
+// ingress socket. The live registry belongs to a run (see compose).
 
 import (
 	"fmt"

@@ -1,6 +1,6 @@
-package pipeline
+package compose
 
-// Session lifecycle: preparing is pure (pipeline.go); starting and closing is
+// Session lifecycle: preparing is pure (compose.go); starting and closing is
 // where resources appear. Every closer is registered in acquisition order and
 // released in reverse, so a failed start cannot leak a socket, a database or a
 // sandbox backend.
@@ -16,7 +16,6 @@ import (
 	"sync"
 
 	"github.com/lipstick-dev/lipstick/agent"
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
 	"github.com/lipstick-dev/lipstick/assembly"
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/host"
@@ -24,6 +23,7 @@ import (
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
+	"github.com/lipstick-dev/lipstick/state"
 	"github.com/lipstick-dev/lipstick/storage"
 	"github.com/lipstick-dev/lipstick/storage/sqlite"
 )

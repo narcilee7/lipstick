@@ -1,4 +1,4 @@
-package pipeline
+package compose
 
 // Declared environments become drivers here. This is the only place that maps
 // definition data onto concrete packages; the tool plane below just opens and

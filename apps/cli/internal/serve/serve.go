@@ -1,14 +1,14 @@
 // Package serve runs an agent as a daemon: one pipeline per conversation,
 // driven by the gateway, reachable from IM.
 //
-// The composition is the same one `run` and `tui` use (internal/pipeline). The
+// The composition is the same one `run` and `tui` use (the root compose package). The
 // difference is direction: instead of a terminal reading events, the gateway
 // routes inbound turns in and event notifications (answers, approvals) out.
 //
 // Boundaries kept here:
 //
 //   - the gateway owns routing, identity, pairing and approval deadlines;
-//   - the pipeline owns sessions, sandboxes, tools and memory;
+//   - compose owns sessions, sandboxes, tools and memory;
 //   - this package owns the lifecycle that joins them: lazily start a session
 //     per conversation, forward its events to the gateway, close on shutdown.
 package serve
@@ -21,13 +21,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
 	"github.com/lipstick-dev/lipstick/channel"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/gateway"
 	"github.com/lipstick-dev/lipstick/gateway/edge"
 	"github.com/lipstick-dev/lipstick/gateway/httpapi"
 	"github.com/lipstick-dev/lipstick/memory"
+	"github.com/lipstick-dev/lipstick/state"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 
@@ -42,7 +42,7 @@ type Config struct {
 	// Options is the per-session pipeline template. StateDir determines where
 	// the database lives; Registry/EventLog are replaced with one shared
 	// connection owned by Run.
-	Options pipeline.Options
+	Options compose.Options
 	// Channels are the inbound/outbound surfaces. At least one is required.
 	Channels []channel.Channel
 	// OwnerPrincipal is the principal pairing binds to. Default "owner".
@@ -102,7 +102,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 	// Prepare once for the definition name and the loss report; sessions
 	// prepare again with their own ids.
-	prep, err := pipeline.Prepare(base)
+	prep, err := compose.Prepare(base)
 	if err != nil {
 		return err
 	}

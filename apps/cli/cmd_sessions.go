@@ -2,7 +2,7 @@ package main
 
 // Session inspection is a read-only surface: load a definition for its name,
 // open the state database, print. It shares the state layout with the run
-// pipeline through internal/state instead of re-deriving paths.
+// pipeline through the root state package instead of re-deriving paths.
 
 import (
 	"encoding/json"
@@ -12,8 +12,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/lipstick-dev/lipstick/agent"
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/state"
 )
 
 func newSessionsCmd() *cobra.Command {

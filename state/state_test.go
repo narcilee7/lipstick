@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
+	"github.com/lipstick-dev/lipstick/state"
 )
 
 func TestDirCreatesPrivateDirectory(t *testing.T) {

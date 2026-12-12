@@ -29,3 +29,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0022](./0022-codex-sandbox-policy.md) | Codex sandboxPolicy 注入：schema 取自 `generate-json-schema`，`SandboxConfigurable` 覆盖 resume | accepted |
 | [0023](./0023-container-backend.md) | 容器后端：CLI 驱 OCI、挂载/网络/进程限制映射，过 conformance，需显式镜像 | accepted |
 | [0024](./0024-environments-and-amendment.md) | 环境即 driver：browser/ssh/mcp 声明、Computer Use 走 Playwright MCP、修正案走 Codex 原生字段 | accepted |
+| [0025](./0025-composition-core.md) | 组合核心提升为根包 `compose`（+ `state`）：框架可嵌入，表面只做适配 | accepted |

@@ -1,4 +1,4 @@
-package pipeline_test
+package compose_test
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/storage/sqlite"
 )
@@ -61,7 +61,7 @@ func TestStartProjectsWorkspaceAndRecordsSession(t *testing.T) {
 	dir := definition(t, "fake")
 	state := t.TempDir()
 
-	prep, err := pipeline.Prepare(pipeline.Options{AgentDir: dir, StateDir: state, Prompt: "hello world"})
+	prep, err := compose.Prepare(compose.Options{AgentDir: dir, StateDir: state, Prompt: "hello world"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestStartProjectsWorkspaceAndRecordsSession(t *testing.T) {
 		t.Fatalf("projection = harness %q report empty %v", proj.Harness, proj.Report.Empty())
 	}
 
-	sess, err := pipeline.Start(context.Background(), prep, pipeline.Options{AgentDir: dir, StateDir: state, Prompt: "hello world"})
+	sess, err := compose.Start(context.Background(), prep, compose.Options{AgentDir: dir, StateDir: state, Prompt: "hello world"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestProjectHasNoSideEffects(t *testing.T) {
 	dir := definition(t, "claude")
 	state := t.TempDir()
 
-	proj, err := pipeline.Project(context.Background(), pipeline.Options{
+	proj, err := compose.Project(context.Background(), compose.Options{
 		AgentDir: dir, StateDir: state, Prompt: "x",
 	})
 	if err != nil {
@@ -172,13 +172,13 @@ func TestResumeKeepsSessionIdentity(t *testing.T) {
 	state := t.TempDir()
 	ctx := context.Background()
 
-	run := func(prompt, sessionID string) *pipeline.Session {
+	run := func(prompt, sessionID string) *compose.Session {
 		t.Helper()
-		prep, err := pipeline.Prepare(pipeline.Options{AgentDir: dir, StateDir: state, SessionID: sessionID, Prompt: prompt})
+		prep, err := compose.Prepare(compose.Options{AgentDir: dir, StateDir: state, SessionID: sessionID, Prompt: prompt})
 		if err != nil {
 			t.Fatal(err)
 		}
-		sess, err := pipeline.Start(ctx, prep, pipeline.Options{
+		sess, err := compose.Start(ctx, prep, compose.Options{
 			AgentDir: dir, StateDir: state, SessionID: sessionID, Prompt: prompt,
 		})
 		if err != nil {
@@ -216,11 +216,11 @@ func TestNoPersistLeavesNoDatabase(t *testing.T) {
 	state := t.TempDir()
 	ctx := context.Background()
 
-	prep, err := pipeline.Prepare(pipeline.Options{AgentDir: dir, StateDir: state, Prompt: "hi", NoPersist: true})
+	prep, err := compose.Prepare(compose.Options{AgentDir: dir, StateDir: state, Prompt: "hi", NoPersist: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := pipeline.Start(ctx, prep, pipeline.Options{AgentDir: dir, StateDir: state, Prompt: "hi", NoPersist: true})
+	sess, err := compose.Start(ctx, prep, compose.Options{AgentDir: dir, StateDir: state, Prompt: "hi", NoPersist: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,11 +240,11 @@ func TestCloseIsIdempotent(t *testing.T) {
 	state := t.TempDir()
 	ctx := context.Background()
 
-	prep, err := pipeline.Prepare(pipeline.Options{AgentDir: dir, StateDir: state, Prompt: "hi"})
+	prep, err := compose.Prepare(compose.Options{AgentDir: dir, StateDir: state, Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := pipeline.Start(ctx, prep, pipeline.Options{AgentDir: dir, StateDir: state, Prompt: "hi"})
+	sess, err := compose.Start(ctx, prep, compose.Options{AgentDir: dir, StateDir: state, Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 // layer prints it before a run that may fail to spawn.
 func TestLossyEngineAppearsInProjection(t *testing.T) {
 	dir := definition(t, "codex")
-	prep, err := pipeline.Prepare(pipeline.Options{AgentDir: dir, StateDir: t.TempDir()})
+	prep, err := compose.Prepare(compose.Options{AgentDir: dir, StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

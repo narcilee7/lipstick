@@ -4,7 +4,7 @@ package main
 // agent to an ACP client (an editor or another orchestrator) over stdio.
 //
 // Mapping decisions live in gateway/acp and ADR-0011. Composition lives in
-// internal/pipeline; this file only wires flags to those two and keeps stdout
+// compose; this file only wires flags to those two and keeps stdout
 // clean, because stdout is the protocol channel.
 
 import (
@@ -16,7 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/gateway/acp"
 )
 
@@ -35,7 +35,7 @@ func newACPCmd(version string) *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
-			sessions, err := pipeline.NewACPSessions(ctx, in.options(), version)
+			sessions, err := compose.NewACPSessions(ctx, in.options(), version)
 			if err != nil {
 				return err
 			}

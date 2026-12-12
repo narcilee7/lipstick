@@ -1,8 +1,8 @@
-// Package pipeline is the composition layer: definition → projection → host
+// Package compose is the composition layer: definition → projection → host
 // session. This file binds it to the ACP ingress, which is deliberate — the
 // transport shim (gateway/acp) knows nothing about definitions or harnesses,
 // and the composition layer knows nothing about ACP.
-package pipeline
+package compose
 
 import (
 	"context"

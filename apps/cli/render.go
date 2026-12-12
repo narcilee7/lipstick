@@ -13,14 +13,14 @@ import (
 	"strings"
 
 	"github.com/lipstick-dev/lipstick/agent"
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
 // describe prints what a run would do: the files, the argv and the losses. It
 // is the `doctor` half of the binder: a user can inspect an engine's projection
 // without letting it touch anything.
-func (r runner) describe(proj pipeline.Projection) error {
+func (r runner) describe(proj compose.Projection) error {
 	fmt.Fprintf(r.Out, "harness:   %s\nworkspace: %s\nsnapshot:  %s\n", proj.Harness, proj.Workspace, proj.SnapshotDigest)
 	if len(proj.Args) > 0 {
 		fmt.Fprintf(r.Out, "args:      %s\n", strings.Join(proj.Args, " "))
@@ -49,7 +49,7 @@ func (r runner) describe(proj pipeline.Projection) error {
 
 // pump renders the session's event stream until the turn completes, answering
 // approvals as they arrive.
-func (r runner) pump(ctx context.Context, sess *pipeline.Session) error {
+func (r runner) pump(ctx context.Context, sess *compose.Session) error {
 	reader := bufio.NewReader(r.In)
 	for {
 		select {
@@ -84,7 +84,7 @@ func (r runner) pump(ctx context.Context, sess *pipeline.Session) error {
 }
 
 // answerApproval applies the definition's boundary and asks the human otherwise.
-func (r runner) answerApproval(ctx context.Context, sess *pipeline.Session, reader *bufio.Reader, req protocol.ApprovalRequestPayload) {
+func (r runner) answerApproval(ctx context.Context, sess *compose.Session, reader *bufio.Reader, req protocol.ApprovalRequestPayload) {
 	decision := decide(sess.Definition.ApprovalsMode(), r.Err, reader, req)
 	if err := sess.Resolve(ctx, req.ApprovalID, decision, "terminal"); err != nil {
 		fmt.Fprintf(r.Err, "resolve approval: %v\n", err)

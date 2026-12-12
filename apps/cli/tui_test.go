@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
 	"github.com/lipstick-dev/lipstick/channel"
+	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
@@ -45,12 +45,12 @@ func TestTUIControllerDrivesPipelineSession(t *testing.T) {
 	state := t.TempDir()
 	ctx := context.Background()
 
-	opts := pipeline.Options{AgentDir: dir, StateDir: state, Version: "test"}
-	prep, err := pipeline.Prepare(opts)
+	opts := compose.Options{AgentDir: dir, StateDir: state, Version: "test"}
+	prep, err := compose.Prepare(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := pipeline.Start(ctx, prep, opts)
+	sess, err := compose.Start(ctx, prep, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
