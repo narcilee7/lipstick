@@ -73,6 +73,10 @@ type Config struct {
 	// 200; an unbounded history would make every turn more expensive than
 	// the last.
 	HistoryLimit int
+	// Recorder, when set, receives every completed turn. It is how memory
+	// grows from conversation rather than only from files the agent edited.
+	// A recorder failure is reported through OnError and never fails a run.
+	Recorder TurnRecorder
 
 	// NewID generates session and run ids. Defaults to a random id.
 	NewID func() string
@@ -81,6 +85,13 @@ type Config struct {
 	// OnError observes background failures that cannot be returned to a
 	// caller (pump errors, a failed event-log append). Defaults to a no-op.
 	OnError func(error)
+}
+
+// TurnRecorder observes completed turns. Implementations live outside host
+// (memory.Recorder satisfies this structurally), so the host never imports a
+// storage layer it does not own.
+type TurnRecorder interface {
+	RecordTurn(ctx context.Context, sessionID, user, assistant string) error
 }
 
 // Host owns one harness runtime and the sessions created from it.

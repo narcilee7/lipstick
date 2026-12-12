@@ -132,6 +132,14 @@ func (h *Handle) forward(ev protocol.Event, exited <-chan struct{}) bool {
 	case <-h.done:
 		return false
 	case <-exited:
+		// The process may exit while a final event is in flight. Abandoning
+		// the event here loses the last message of a fast run (a real flake:
+		// the turn completed but the answer vanished), so deliver it best-
+		// effort before reporting the stream ended.
+		select {
+		case h.events <- ev:
+		default:
+		}
 		h.finish(harness.RunResult{}, ErrStreamEnded, false)
 		return false
 	}

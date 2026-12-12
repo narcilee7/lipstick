@@ -26,6 +26,12 @@ const (
 	// message when the turn ends.
 	EventAgentMessage EventType = "agent_message"
 
+	// EventContext records what was assembled for one turn: which sources
+	// contributed, how many bytes, and what the budget dropped. It is
+	// durable because "the agent did not know" must stay diagnosable after
+	// the fact; the assembled text itself is not stored.
+	EventContext EventType = "context"
+
 	EventTextDelta    EventType = "text_delta"
 	EventThoughtDelta EventType = "thought_delta"
 	EventProgress     EventType = "progress"
@@ -153,6 +159,16 @@ type TextDeltaPayload struct {
 // AgentMessagePayload is the assembled assistant text of one turn.
 type AgentMessagePayload struct {
 	Text string `json:"text"`
+}
+
+// ContextPayload is the auditable accounting of one turn's assembled
+// world-state (see assembly.Result).
+type ContextPayload struct {
+	Bytes     int      `json:"bytes"`
+	Sources   []string `json:"sources,omitempty"`
+	Dropped   []string `json:"dropped,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
 }
 
 // AuditPayload is one gateway audit record: channel traffic, edge decisions.

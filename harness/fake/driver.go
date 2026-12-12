@@ -81,14 +81,7 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 		events <- protocol.Event{Type: protocol.EventSystemInit, Payload: protocol.SystemInitPayload{
 			Harness: "fake", HarnessVersion: "0.0.0-fake", Model: "fake-model",
 		}}
-		var text string
-		for _, m := range input.Messages {
-			for _, b := range m.Content {
-				if b.Type == protocol.BlockText {
-					text += b.Text
-				}
-			}
-		}
+		text := harness.PromptText(input)
 		events <- protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: text}}
 		events <- protocol.Event{Type: protocol.EventTurnCompleted, Payload: protocol.TurnCompletedPayload{StopReason: "stop"}}
 	}()

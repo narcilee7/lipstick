@@ -95,7 +95,7 @@ func TestRunEndToEnd(t *testing.T) {
 	for _, ev := range events {
 		kinds = append(kinds, ev.Type)
 	}
-	want := []protocol.EventType{protocol.EventSystemInit, protocol.EventAgentMessage, protocol.EventTurnCompleted}
+	want := []protocol.EventType{protocol.EventSystemInit, protocol.EventContext, protocol.EventAgentMessage, protocol.EventTurnCompleted}
 	if len(kinds) != len(want) {
 		t.Fatalf("events = %v, want %v", kinds, want)
 	}
@@ -104,7 +104,10 @@ func TestRunEndToEnd(t *testing.T) {
 			t.Fatalf("events = %v, want %v", kinds, want)
 		}
 	}
-	msg, ok := events[1].Payload.(*protocol.AgentMessagePayload)
+	if _, ok := events[1].Payload.(*protocol.ContextPayload); !ok {
+		t.Fatalf("context payload = %#v", events[1].Payload)
+	}
+	msg, ok := events[2].Payload.(*protocol.AgentMessagePayload)
 	if !ok || msg.Text != "hello world" {
 		t.Fatalf("durable message = %#v", events[1].Payload)
 	}

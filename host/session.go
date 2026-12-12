@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/lipstick-dev/lipstick/assembly"
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -28,6 +29,10 @@ type Session struct {
 	queue  []protocol.Input
 	handle harness.RunHandle
 	closed bool
+	// history is the bounded durable prefix of the session, kept in memory
+	// for context assembly. The event log remains the source of truth; this
+	// is a read cache so assembling a turn does not need a storage call.
+	history []protocol.Event
 }
 
 // ID is the lipstick session identity (stable, routeable, logged).
@@ -79,6 +84,27 @@ func (s *Session) Submit(in protocol.Input) error {
 
 // launch starts a run. The caller has already marked the session busy.
 func (s *Session) launch(in protocol.Input) {
+	// Assemble before the run starts: the harness must receive the world
+	// state as part of its prompt, not as a side channel it might ignore.
+	var assembled *assembly.Result
+	if s.host.cfg.Assembler != nil {
+		res, err := s.host.cfg.Assembler.Assemble(s.ctx, assembly.Turn{
+			SessionID: s.id,
+			Agent:     s.host.cfg.AgentInstanceID,
+			Prompt:    harness.PromptText(protocol.Input{Messages: in.Messages}),
+			History:   s.historySnapshot(),
+			Now:       s.host.cfg.Now(),
+		})
+		if err != nil {
+			s.host.cfg.OnError(fmt.Errorf("host: assemble context: %w", err))
+		} else {
+			if !res.Empty() {
+				in.Context = res.Text
+			}
+			assembled = &res
+		}
+	}
+
 	h, err := s.bound.Run(s.ctx, in)
 	if err != nil {
 		s.host.fail(s.id, fmt.Errorf("host: run: %w", err))
@@ -92,15 +118,54 @@ func (s *Session) launch(in protocol.Input) {
 	s.mu.Unlock()
 
 	s.host.wg.Add(1)
-	go s.pump(h, runID)
+	go s.pump(h, runID, harness.PromptText(protocol.Input{Messages: in.Messages}), assembled)
+}
+
+// historySnapshot returns a copy of the durable history for providers.
+func (s *Session) historySnapshot() []protocol.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]protocol.Event, len(s.history))
+	copy(out, s.history)
+	return out
+}
+
+// recordHistory keeps the bounded durable prefix used for assembly.
+func (s *Session) recordHistory(ev protocol.Event) {
+	if !ev.Type.Durable() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.history = append(s.history, ev)
+	if limit := s.host.cfg.HistoryLimit; limit > 0 && len(s.history) > limit {
+		s.history = append([]protocol.Event(nil), s.history[len(s.history)-limit:]...)
+	}
+}
+
+func contextPayload(res assembly.Result) *protocol.ContextPayload {
+	p := &protocol.ContextPayload{
+		Bytes:     res.Bytes,
+		Sources:   res.Sources(),
+		Truncated: res.Truncated,
+	}
+	for _, f := range res.Dropped {
+		p.Dropped = append(p.Dropped, f.Source)
+	}
+	for _, e := range res.Errors {
+		p.Errors = append(p.Errors, e.Error())
+	}
+	return p
 }
 
 // pump forwards the run's events into the host bus and, when the turn ends,
 // starts the next queued input.
-func (s *Session) pump(h harness.RunHandle, runID string) {
+func (s *Session) pump(h harness.RunHandle, runID, prompt string, assembled *assembly.Result) {
 	defer s.host.wg.Done()
 
 	var said strings.Builder
+	var answer string
+	announced := false
 	for ev := range h.Events() {
 		if ev.SessionID == "" {
 			ev.SessionID = s.id
@@ -118,6 +183,7 @@ func (s *Session) pump(h harness.RunHandle, runID string) {
 			}
 		}
 		if ev.Type == protocol.EventTurnCompleted && said.Len() > 0 {
+			answer = said.String()
 			s.host.publish(protocol.Event{
 				SessionID: s.id,
 				RunID:     runID,
@@ -125,17 +191,37 @@ func (s *Session) pump(h harness.RunHandle, runID string) {
 				// Pointer payload: events read back from storage are
 				// decoded into pointers, so live and replayed events must
 				// have the same dynamic type or subscribers miss one of them.
-				Payload: &protocol.AgentMessagePayload{Text: said.String()},
+				Payload: &protocol.AgentMessagePayload{Text: answer},
 			})
 			said.Reset()
 		}
 		s.host.publish(ev)
+		s.recordHistory(ev)
+		// The contract says a run opens with system_init. The context
+		// accounting follows it, before any other content, so a replay
+		// shows what the agent knew as it started.
+		if !announced {
+			announced = true
+			if assembled != nil {
+				s.host.publish(protocol.Event{
+					SessionID: s.id,
+					RunID:     runID,
+					Type:      protocol.EventContext,
+					Payload:   contextPayload(*assembled),
+				})
+			}
+		}
 	}
 
 	if _, err := h.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 		// A closed stream is a dead harness, not a protocol event; report it
 		// so the UI can say why the turn stopped.
 		s.host.fail(s.id, fmt.Errorf("host: run ended: %w", err))
+	}
+	if answer != "" && s.host.cfg.Recorder != nil {
+		if err := s.host.cfg.Recorder.RecordTurn(s.ctx, s.id, prompt, answer); err != nil {
+			s.host.cfg.OnError(fmt.Errorf("host: record turn: %w", err))
+		}
 	}
 	s.advance()
 }

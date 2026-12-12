@@ -16,12 +16,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/assembly"
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/harness/claude"
 	"github.com/lipstick-dev/lipstick/harness/codex"
 	"github.com/lipstick-dev/lipstick/harness/fake"
 	"github.com/lipstick-dev/lipstick/harness/pi"
 	"github.com/lipstick-dev/lipstick/host"
+	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
@@ -111,6 +113,24 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 		return "", err
 	}
 
+	// Memory is a file contract bound to the workspace: materialize the
+	// durable scope in, capture what the agent wrote back out. It is also the
+	// source the per-turn context provider retrieves from, so continuity and
+	// retrieval come from the same store instead of two half-loops.
+	memStore, err := memory.Open(filepath.Join(stateDir, "memory", sanitize(def.Name)))
+	if err != nil {
+		return "", err
+	}
+	// Adopt anything already in the workspace before overwriting it: the
+	// workspace is persistent, and edits from the previous run are the
+	// newest truth.
+	if _, err := memStore.Capture(ctx, workspace); err != nil {
+		return "", err
+	}
+	if err := memStore.Materialize(ctx, workspace); err != nil {
+		return "", err
+	}
+
 	var (
 		store  host.Config
 		closer func() error
@@ -124,6 +144,8 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 	// session, so they cannot vary per session.
 	store.Args = plan.Args
 	store.Model = def.Model
+	store.Assembler = assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget)
+	store.Recorder = memory.NewRecorder(memStore)
 
 	var db *sqlite.DB
 	if !in.NoPersist {
@@ -182,6 +204,11 @@ func (r runner) run(ctx context.Context, in runInput) (string, error) {
 
 	if err := r.pump(ctx, h, sess, events, def); err != nil {
 		return sess.ID(), err
+	}
+	// The agent's own file writes are the memory it chose to keep; capture
+	// them so the next run starts where this one ended.
+	if _, err := memStore.Capture(ctx, workspace); err != nil {
+		return sess.ID(), fmt.Errorf("capture memory: %w", err)
 	}
 	return sess.ID(), nil
 }

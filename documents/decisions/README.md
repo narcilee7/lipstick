@@ -14,3 +14,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0010](./0010-resource-projection.md) | 资源投影：canonical 资源 + per-harness profile + 有损声明（含真实引擎联调修订） | accepted |
 | [0008](./0008-tui-components.md) | TUI 组件独立为 components/：组合 Charm 栈，不自造终端轮子 | accepted |
 | [0009](./0009-environment-and-sandbox.md) | Environment 与 Sandbox：能力源/Placement 分离、会话级策略与 enforcement 正交、双执行语境 | accepted |
+| [0011](./0011-turn-context-assembly.md) | 每轮上下文装配：`assembly` 契约 + memory 检索/记录闭环，静态投影之外的动态一半 | accepted |
