@@ -119,10 +119,6 @@ func RunProviderSuite(t *testing.T, provider harness.Provider) {
 
 	VerifyClaims(t, caps, rt, sess)
 
-	if ref := sess.Ref(); ref.Driver == "" || ref.Value == "" {
-		t.Errorf("SessionRef = %+v, want driver and value", ref)
-	}
-
 	run, err := sess.Run(ctx, protocol.Input{Messages: []protocol.Message{{
 		Role:    "user",
 		Content: []protocol.Block{{Type: protocol.BlockText, Text: "conformance"}},
@@ -138,6 +134,12 @@ func RunProviderSuite(t *testing.T, provider harness.Provider) {
 		t.Fatalf("Wait: %v", werr)
 	}
 	CheckRunStream(t, events)
+
+	// Some engines learn their session ref from the init frame, so the ref is
+	// checked after the first run rather than at open time.
+	if ref := sess.Ref(); ref.Driver == "" || ref.Value == "" {
+		t.Errorf("SessionRef = %+v, want driver and value", ref)
+	}
 
 	if err := run.Cancel(ctx); err != nil {
 		t.Errorf("Cancel after completion: %v", err)

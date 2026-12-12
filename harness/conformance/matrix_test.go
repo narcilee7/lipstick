@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/harness/claude"
 	"github.com/lipstick-dev/lipstick/harness/codex"
 	"github.com/lipstick-dev/lipstick/harness/conformance"
 	"github.com/lipstick-dev/lipstick/harness/pi"
@@ -31,6 +32,8 @@ func TestMain(m *testing.M) {
 		os.Exit(piHelper())
 	case "codex":
 		os.Exit(codexHelper())
+	case "claude":
+		os.Exit(claudeHelper())
 	}
 	os.Exit(m.Run())
 }
@@ -111,6 +114,52 @@ func codexHelper() int {
 	}
 }
 
+// claudeHelper speaks stream-json NDJSON plus the control channel the driver
+// declares. It answers the host initialize, then runs one scripted turn.
+func claudeHelper() int {
+	if wantVersion() {
+		fmt.Println("0.0.0-conformance (Claude Code)")
+		return 0
+	}
+	dec := json.NewDecoder(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	send := func(v any) { _ = enc.Encode(v) }
+	started := false
+	for {
+		var msg struct {
+			Type      string          `json:"type"`
+			RequestID string          `json:"request_id"`
+			Request   json.RawMessage `json:"request"`
+		}
+		if err := dec.Decode(&msg); err != nil {
+			return 0
+		}
+		switch msg.Type {
+		case "control_request":
+			send(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "success",
+					"request_id": msg.RequestID,
+					"response":   map[string]any{},
+				},
+			})
+		case "user":
+			if started {
+				continue
+			}
+			started = true
+			send(map[string]any{"type": "system", "subtype": "init", "session_id": "sess_conformance", "model": "conformance"})
+			send(map[string]any{"type": "assistant", "message": map[string]any{
+				"role":    "assistant",
+				"content": []any{map[string]any{"type": "text", "text": "pong"}},
+			}})
+			send(map[string]any{"type": "result", "subtype": "success", "session_id": "sess_conformance",
+				"usage": map[string]any{"input_tokens": 10, "output_tokens": 3}, "total_cost_usd": 0})
+		}
+	}
+}
+
 // TestTranscriptMatrix runs the shared provider suite through the real drivers
 // and the scripted engines above.
 func TestTranscriptMatrix(t *testing.T) {
@@ -124,6 +173,7 @@ func TestTranscriptMatrix(t *testing.T) {
 	}{
 		{"pi", func() harness.Provider { return pi.New(pi.Options{Path: self}) }},
 		{"codex", func() harness.Provider { return codex.New(codex.Options{Path: self}) }},
+		{"claude", func() harness.Provider { return claude.New(claude.Options{Path: self}) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

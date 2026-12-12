@@ -99,6 +99,11 @@ type Policy struct {
 	// other backends. Empty means the backend's default (or
 	// $LIPSTICK_SANDBOX_IMAGE).
 	Image string `json:"image,omitempty" yaml:"image,omitempty"`
+	// DockerHost points the container backend at a remote daemon
+	// (ssh://user@cloud-host or tcp://host:2376). This is the hosted-cloud
+	// path: the sandbox runs on a remote machine, the CLI streams stdio over
+	// the connection, and no vendor API is involved (ADR-0037).
+	DockerHost string `json:"docker_host,omitempty" yaml:"docker_host,omitempty"`
 }
 
 // DefaultPolicy returns the conservative default: read-only workspace with no

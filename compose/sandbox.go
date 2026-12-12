@@ -87,7 +87,10 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 			return noop, fmt.Errorf("sandbox: container enforcement requires sandbox.image "+
 				"(an image containing the %q binary on PATH)", harnessName)
 		}
-		backend, err := sandboxcontainer.New(sandboxcontainer.Options{Image: policy.Image})
+		backend, err := sandboxcontainer.New(sandboxcontainer.Options{
+			Image:      policy.Image,
+			DockerHost: policy.DockerHost,
+		})
 		if err != nil {
 			return noop, fmt.Errorf("sandbox: container enforcement unavailable, refusing to run unenforced: %w", err)
 		}
