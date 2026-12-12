@@ -12,6 +12,9 @@ import (
 type session struct {
 	rt       *runtime
 	threadID string
+	// sandbox is the translated harness-native policy for this thread's
+	// turns. Nil means "leave Codex's own default alone".
+	sandbox map[string]any
 }
 
 func (s *session) Ref() harness.SessionRef {
@@ -35,13 +38,19 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 		},
 	})
 
-	if err := s.rt.conn.Call(ctx, "turn/start", map[string]any{
+	params := map[string]any{
 		"threadId": s.threadID,
 		"input": []map[string]any{{
 			"type": "text",
 			"text": harness.PromptText(input),
 		}},
-	}, &res); err != nil {
+	}
+	if s.sandbox != nil {
+		// SandboxPolicy override for this turn and subsequent ones; the shape
+		// is Codex app-server's tagged enum, not lipstick's policy.
+		params["sandboxPolicy"] = s.sandbox
+	}
+	if err := s.rt.conn.Call(ctx, "turn/start", params, &res); err != nil {
 		h.Finish(harness.RunResult{}, err)
 		return nil, err
 	}
@@ -63,6 +72,13 @@ func (s *session) Interrupt(ctx context.Context) error {
 		"threadId": s.threadID,
 		"turnId":   s.rt.currentTurnID(),
 	}, &res)
+}
+
+// SetSandbox implements harness.SandboxConfigurable: the policy applies to
+// this thread's next turn.
+func (s *session) SetSandbox(policy map[string]any) error {
+	s.sandbox = policy
+	return nil
 }
 
 func (s *session) Close(ctx context.Context) error { return nil }

@@ -120,7 +120,7 @@ func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (har
 	if threadID == "" {
 		return nil, errNoThreadID
 	}
-	return &session{rt: r, threadID: threadID}, nil
+	return &session{rt: r, threadID: threadID, sandbox: spec.Sandbox}, nil
 }
 
 func (r *runtime) Resume(ctx context.Context, ref harness.SessionRef) (harness.BoundSession, error) {

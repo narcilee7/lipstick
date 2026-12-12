@@ -27,17 +27,18 @@ type Options struct {
 
 // capabilities is what this driver actually wires. Removed claims that the
 // engine supports but this driver never exercises: fork (no Forkable) and
-// sandboxPolicy injection (turn/start does not carry it yet — ADR-0013 leaves
-// that to a verified translation). Custom tools are real: the binder passes
-// mcp_servers.* through Codex's `-c` config overrides (verified against the
-// installed CLI's `mcp list`).
+// sandboxPolicy injection is real: turn/start carries SandboxPolicy (shape
+// taken from `codex app-server generate-json-schema`). Custom tools are real:
+// the binder passes mcp_servers.* through Codex's `-c` config overrides
+// (verified against the installed CLI's `mcp list`).
 var capabilities = harness.CapabilitySet{
-	Streaming:          true,
-	SessionResume:      true,
-	Steering:           "single", // turn/steer, no queue semantics
-	CustomTools:        true,
-	CustomSystemPrompt: true, // developerInstructions on thread/start
-	Approval:           "intercept",
+	Streaming:              true,
+	SessionResume:          true,
+	Steering:               "single", // turn/steer, no queue semantics
+	CustomTools:            true,
+	CustomSystemPrompt:     true, // developerInstructions on thread/start
+	Approval:               "intercept",
+	SandboxPolicyInjection: true,
 }
 
 func New(opts Options) harness.Provider {

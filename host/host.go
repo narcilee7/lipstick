@@ -280,6 +280,17 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 			return nil, fmt.Errorf("host: open session: %w", err)
 		}
 	}
+	// Apply the translated policy through the capability interface, so it also
+	// lands on a session that was resumed rather than created.
+	if len(spec.Sandbox) > 0 {
+		if sc, ok := bound.(harness.SandboxConfigurable); ok {
+			if serr := sc.SetSandbox(spec.Sandbox); serr != nil {
+				h.cfg.OnError(fmt.Errorf("host: apply sandbox policy: %w", serr))
+			}
+		} else {
+			h.cfg.OnError(fmt.Errorf("host: harness %q does not accept a sandbox policy (capability disagrees with the contract)", h.ProviderName()))
+		}
+	}
 
 	s := &Session{
 		host:  h,

@@ -173,3 +173,18 @@ func TestContainerEnforcementProducesWrapper(t *testing.T) {
 		t.Fatalf("notice = %q", setup.notice)
 	}
 }
+
+// A container without an explicit image would run the harness from a root
+// filesystem that does not contain it; fail at startup instead.
+func TestContainerEnforcementRequiresImage(t *testing.T) {
+	t.Setenv("LIPSTICK_SANDBOX_IMAGE", "")
+	def := agent.Definition{Harness: "claude", Sandbox: &sandbox.Policy{
+		Filesystem:  sandbox.FilesystemWorkspaceWrite,
+		Network:     sandbox.NetworkOff,
+		Enforcement: sandbox.EnforcementContainer,
+	}}
+	_, err := resolveSandbox(context.Background(), def, t.TempDir(), "claude")
+	if err == nil || !strings.Contains(err.Error(), "requires sandbox.image") {
+		t.Fatalf("err = %v", err)
+	}
+}

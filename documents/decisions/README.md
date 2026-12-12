@@ -26,3 +26,5 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0019](./0019-dreaming.md) | dreaming 调度：daemon 定时调用 Store.Dream，默认 Dreamer 是同一 pipeline 的后台 run | accepted |
 | [0020](./0020-http-face.md) | HTTP/SSE 面：状态、事件回放/订阅、发送、审批，token 或 loopback | accepted |
 | [0021](./0021-mcp-placement-pi-codex.md) | Pi `.pi/mcp.json` + Codex `-c mcp_servers.*`：工具面三引擎接通 | accepted |
+| [0022](./0022-codex-sandbox-policy.md) | Codex sandboxPolicy 注入：schema 取自 `generate-json-schema`，`SandboxConfigurable` 覆盖 resume | accepted |
+| [0023](./0023-container-backend.md) | 容器后端：CLI 驱 OCI、挂载/网络/进程限制映射，过 conformance，需显式镜像 | accepted |

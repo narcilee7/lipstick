@@ -117,6 +117,10 @@ type SessionSpec struct {
 	// value means "engine default". lipstick still never proxies model
 	// traffic (ADR-0004) — it only tells the engine what to run.
 	Model string
+	// Sandbox is a harness-native sandbox policy (already translated by
+	// sandbox.Translate). Drivers that advertise SandboxPolicyInjection apply
+	// it to their native turn/thread parameters. Nil means "no override".
+	Sandbox map[string]any
 }
 
 // SessionRef is an opaque, driver-encoded resumable reference
@@ -161,6 +165,14 @@ type Provider interface {
 
 type Resumable interface {
 	Resume(ctx context.Context, ref SessionRef) (BoundSession, error)
+}
+
+// SandboxConfigurable is implemented by a bound session that accepts a
+// harness-native sandbox policy after creation. The host applies it on open
+// and on resume, so a resumed thread is not stuck with a policy the definition
+// no longer asks for.
+type SandboxConfigurable interface {
+	SetSandbox(policy map[string]any) error
 }
 
 type Steerable interface {

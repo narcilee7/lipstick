@@ -357,7 +357,9 @@ func TestCapabilitiesMatchWiring(t *testing.T) {
 		}
 	}
 	if capabilities.SandboxPolicyInjection {
-		t.Fatal("claims sandboxPolicy injection; turn/start does not carry it yet")
+		if _, ok := any(&session{}).(harness.SandboxConfigurable); !ok {
+			t.Fatal("claims sandboxPolicy injection without SandboxConfigurable")
+		}
 	}
 }
 
@@ -377,4 +379,69 @@ func TestAbsorbInitializeReadsServerVersion(t *testing.T) {
 	if rt.version != "0.10.0" {
 		t.Fatalf("garbage overwrote a known version: %q", rt.version)
 	}
+}
+
+// A translated sandbox policy travels on turn/start, in the tagged-enum shape
+// published by `codex app-server generate-json-schema`.
+func TestSandboxPolicyIsSentOnTurnStart(t *testing.T) {
+	rt, srv := newFakeServer(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	handshakeDone := make(chan error, 1)
+	go func() { handshakeDone <- rt.handshake(ctx) }()
+	initReq := srv.expectRequest(t, "initialize")
+	srv.respond(t, initReq, json.RawMessage(`{"userAgent":"codex"}`))
+	if err := <-handshakeDone; err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+
+	policy := map[string]any{
+		"type":          "workspaceWrite",
+		"networkAccess": false,
+		"writableRoots": []string{"/work"},
+	}
+	sessCh := make(chan sessionResult, 1)
+	go func() {
+		s, err := rt.NewSession(ctx, harness.SessionSpec{ID: "s1", Sandbox: policy})
+		sessCh <- sessionResult{s, err}
+	}()
+	threadReq := srv.expectRequest(t, "thread/start")
+	srv.respond(t, threadReq, json.RawMessage(`{"thread":{"id":"thr_1","cwd":"/work"}}`))
+	sr := <-sessCh
+	if sr.err != nil {
+		t.Fatal(sr.err)
+	}
+
+	runCh := make(chan runResult, 1)
+	go func() {
+		r, err := sr.sess.Run(ctx, protocol.Input{Messages: []protocol.Message{{
+			Role:    "user",
+			Content: []protocol.Block{{Type: protocol.BlockText, Text: "go"}},
+		}}})
+		runCh <- runResult{r, err}
+	}()
+	turnStart := srv.expectRequest(t, "turn/start")
+	params, _ := turnStart["params"].(map[string]any)
+	got, ok := params["sandboxPolicy"].(map[string]any)
+	if !ok {
+		t.Fatalf("turn/start params = %v", params)
+	}
+	if got["type"] != "workspaceWrite" || got["networkAccess"] != false {
+		t.Fatalf("sandboxPolicy = %v", got)
+	}
+	roots, _ := got["writableRoots"].([]any)
+	if len(roots) != 1 || roots[0] != "/work" {
+		t.Fatalf("writableRoots = %v", got["writableRoots"])
+	}
+
+	srv.respond(t, turnStart, json.RawMessage(`{}`))
+	rr := <-runCh
+	if rr.err != nil {
+		t.Fatal(rr.err)
+	}
+	srv.send(t, `{"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}`)
+	for range rr.run.Events() {
+	}
+	_, _ = rr.run.Wait()
 }

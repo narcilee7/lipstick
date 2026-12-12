@@ -202,7 +202,10 @@ func TestDryRunPrintsProjectionWithoutRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{".claude/skills/review/SKILL.md", "--append-system-prompt", "losses:", "harness:   claude"} {
+	// "losses:" is only printed when nothing was lost; an engine may also emit
+	// placement notes (e.g. untranslated approvals). The projection itself is
+	// what this test guards.
+	for _, want := range []string{".claude/skills/review/SKILL.md", "--append-system-prompt", "files:", "harness:   claude"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("dry-run output missing %q:\n%s", want, text)
 		}

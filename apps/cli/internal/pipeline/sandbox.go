@@ -72,8 +72,14 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 		}, nil
 
 	case sandbox.EnforcementContainer:
-		// The image is part of the session's world, so it lives on the policy
-		// (sandbox.image); the backend falls back to $LIPSTICK_SANDBOX_IMAGE.
+		// The harness must exist inside the image, and there is no sane default
+		// image for that: an explicit image is required, and the harness is
+		// addressed by name from the image PATH (the host path does not exist
+		// in a container root filesystem).
+		if policy.Image == "" && os.Getenv("LIPSTICK_SANDBOX_IMAGE") == "" {
+			return noop, fmt.Errorf("sandbox: container enforcement requires sandbox.image "+
+				"(an image containing the %q binary on PATH)", harnessName)
+		}
 		backend, err := sandboxcontainer.New(sandboxcontainer.Options{Image: policy.Image})
 		if err != nil {
 			return noop, fmt.Errorf("sandbox: container enforcement unavailable, refusing to run unenforced: %w", err)
@@ -85,8 +91,9 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 		info := backend.Info()
 		notice := fmt.Sprintf("sandbox: %s filesystem, %s network, enforced by container (%s, image %s)",
 			policy.Filesystem, policy.Network, info.Name, imageFor(policy))
+		wrap := byName(processWrapper(ctx, backend, policy, workspace))
 		return sandboxSetup{
-			wrap:   processWrapper(ctx, backend, policy, workspace),
+			wrap:   wrap,
 			notice: notice,
 			close:  func() { _ = backend.Close(context.Background()) },
 		}, nil
@@ -123,6 +130,20 @@ func processWrapper(ctx context.Context, backend sandbox.Backend, policy sandbox
 			return nil, nil, err
 		}
 		return wrapped.Cmd, wrapped.Cleanup, nil
+	}
+}
+
+// byName makes a wrapped command refer to the harness by name, so the image's
+// PATH resolves it. The host binary path (e.g. /opt/homebrew/bin/claude) does
+// not exist inside a container filesystem.
+func byName(inner harness.ProcessWrapper) harness.ProcessWrapper {
+	return func(cmd *exec.Cmd) (*exec.Cmd, func(), error) {
+		name := filepath.Base(cmd.Path)
+		cmd.Path = name
+		if len(cmd.Args) > 0 {
+			cmd.Args[0] = name
+		}
+		return inner(cmd)
 	}
 }
 

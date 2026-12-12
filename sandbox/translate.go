@@ -42,37 +42,41 @@ func Translate(harness string, policy Policy, workDir string) (map[string]any, e
 	return fn(policy, workDir)
 }
 
-// TranslateCodex maps policy onto Codex app-server's sandboxPolicy shape.
+// TranslateCodex maps policy onto Codex app-server's SandboxPolicy shape, as
+// published by `codex app-server generate-json-schema`:
+//
+//	{"type":"readOnly","networkAccess":bool}
+//	{"type":"workspaceWrite","networkAccess":bool,"writableRoots":[abs...]}
+//	{"type":"dangerFullAccess"}
+//
+// There is no domain allowlist in that shape (network access is a boolean), so
+// NetworkAllowlist is ErrUnsupported rather than silently downgraded to "on".
+// ReadOnlyPaths cannot be expressed either; Codex protects .git itself under
+// workspaceWrite, which is the restriction that matters in practice.
 func TranslateCodex(policy Policy, workDir string) (map[string]any, error) {
 	cp, err := policy.Canonical(workDir)
 	if err != nil {
 		return nil, err
 	}
+	if cp.Network == NetworkAllowlist {
+		return nil, fmt.Errorf("%w: codex sandboxPolicy has no domain allowlist (networkAccess is a boolean); use host enforcement for domain rules", ErrUnsupported)
+	}
+	network := cp.Network == NetworkOn
 	switch cp.Filesystem {
 	case FilesystemReadOnly:
-		return map[string]any{
-			"mode":            "read-only",
-			"network_access":  cp.Network != NetworkOff,
-			"network_domains": cp.Allowlist,
-		}, nil
+		return map[string]any{"type": "readOnly", "networkAccess": network}, nil
 	case FilesystemWorkspaceWrite:
 		roots, err := cp.WritableRoots(workDir)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{
-			"mode":            "workspace-write",
-			"writable_roots":  roots,
-			"network_access":  cp.Network != NetworkOff,
-			"network_domains": cp.Allowlist,
-			"readonly_paths":  cp.ReadOnlyPaths,
+			"type":          "workspaceWrite",
+			"networkAccess": network,
+			"writableRoots": roots,
 		}, nil
 	case FilesystemFullAccess:
-		return map[string]any{
-			"mode":            "danger-full-access",
-			"network_access":  cp.Network != NetworkOff,
-			"network_domains": cp.Allowlist,
-		}, nil
+		return map[string]any{"type": "dangerFullAccess"}, nil
 	}
 	return nil, fmt.Errorf("%w: %s", ErrInvalidPolicy, cp.Filesystem)
 }
