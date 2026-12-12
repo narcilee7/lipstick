@@ -7,6 +7,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -49,12 +51,27 @@ type Session struct {
 // happen" and "what happened" cannot drift — and so the loss report can be
 // printed before a run that later fails to spawn.
 
+// resolveSessionID returns the requested id or a fresh one.
+//
+// The prefix mirrors the host's own id shape, so a session started by the
+// pipeline and one started through a long-lived surface look alike in the log.
+func resolveSessionID(requested string) (string, error) {
+	if requested != "" {
+		return requested, nil
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate session id: %w", err)
+	}
+	return "s-" + hex.EncodeToString(b[:]), nil
+}
+
 func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err error) {
 	if err := os.MkdirAll(p.Workspace, 0o755); err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
 
-	wrap, closeSandbox, notice, err := resolveSandbox(ctx, p.Def, p.Workspace)
+	setup, err := resolveSandbox(ctx, p.Def, p.Workspace, p.Harness)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +84,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 			_ = closers[i]()
 		}
 	}()
-	closers = append(closers, func() error { closeSandbox(); return nil })
+	closers = append(closers, func() error { setup.Close(); return nil })
 
 	if werr := binder.Write(p.Workspace, p.Plan); werr != nil {
 		return nil, werr
@@ -109,7 +126,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		// every session, so they cannot vary per session.
 		Args:      p.Plan.Args,
 		Model:     p.Def.Model,
-		Wrap:      wrap,
+		Wrap:      setup.wrap,
 		Assembler: assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget),
 	}
 	if !opts.NoRecord {
@@ -137,12 +154,20 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		closers = append(closers, db.Close)
 	}
 
+	// The session id is decided here rather than by the host, because the tool
+	// plane needs it: a delegated subtask is recorded under
+	// "<parent>#delegate-N", and without the parent it would be an orphan.
+	sessionID, err := resolveSessionID(opts.SessionID)
+	if err != nil {
+		return nil, err
+	}
+
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
 	plane, err := startToolPlane(ctx, p.Workspace, p.SocketPath, opts.Version, delegateConfig{
 		Command:       opts.DelegateAgent,
 		Events:        eventLog,
-		ParentSession: opts.SessionID,
+		ParentSession: sessionID,
 		Workspace:     p.Workspace,
 	})
 	if err != nil {
@@ -165,9 +190,10 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Args:            p.Plan.Args,
 		SystemPrompt:    p.Plan.SystemPrompt,
 		ResourcesDigest: p.Snapshot.Digest,
+		Sandbox:         setup.engine,
 	}
 	s, err := h.OpenSession(ctx, host.SessionOptions{
-		ID:               opts.SessionID,
+		ID:               sessionID,
 		Name:             p.Def.Name,
 		Provider:         p.Harness,
 		Model:            p.Def.Model,
@@ -197,7 +223,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Definition:    p.Def,
 		Report:        p.Plan.Report,
 		Resumed:       opts.SessionID != "",
-		SandboxNotice: notice,
+		SandboxNotice: setup.notice,
 		Events:        events,
 		host:          h,
 		sess:          s,

@@ -26,14 +26,15 @@ func TestSandboxWrapperEnforcesFilesystem(t *testing.T) {
 		Network:     sandbox.NetworkOff,
 		Enforcement: sandbox.EnforcementHost,
 	}}
-	wrap, closeSandbox, _, err := resolveSandbox(ctx, def, workspace)
+	setup, err := resolveSandbox(ctx, def, workspace, "sh")
 	if errors.Is(err, sandbox.ErrUnavailable) {
 		t.Skipf("host sandbox unavailable: %v", err)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeSandbox()
+	defer setup.Close()
+	wrap := setup.wrap
 
 	run := func(w harness.ProcessWrapper) (string, error) {
 		p, err := process.Start(process.Spec{
@@ -70,12 +71,12 @@ func TestSandboxWrapperEnforcesFilesystem(t *testing.T) {
 		Network:     sandbox.NetworkOff,
 		Enforcement: sandbox.EnforcementHost,
 	}}
-	wrap2, close2, _, err := resolveSandbox(ctx, readonly, workspace)
+	setup2, err := resolveSandbox(ctx, readonly, workspace, "sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer close2()
-	if _, err := run(wrap2); err == nil {
+	defer setup2.Close()
+	if _, err := run(setup2.wrap); err == nil {
 		t.Fatal("read-only sandbox let a write succeed")
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "inside.txt")); !os.IsNotExist(err) {
@@ -85,13 +86,13 @@ func TestSandboxWrapperEnforcesFilesystem(t *testing.T) {
 
 // An absent sandbox block means "engine default", not "silently read-only".
 func TestNoSandboxPolicyMeansNoWrapper(t *testing.T) {
-	wrap, closeFn, _, err := resolveSandbox(context.Background(), agent.Definition{Harness: "fake"}, t.TempDir())
+	setup, err := resolveSandbox(context.Background(), agent.Definition{Harness: "fake"}, t.TempDir(), "fake")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeFn()
-	if wrap != nil {
-		t.Fatal("a definition without a sandbox block got a wrapper")
+	defer setup.Close()
+	if setup.wrap != nil || setup.engine != nil {
+		t.Fatal("a definition without a sandbox block got an enforcement")
 	}
 }
 
@@ -103,8 +104,72 @@ func TestUnwiredEnforcementIsAnError(t *testing.T) {
 		Network:     sandbox.NetworkOff,
 		Enforcement: sandbox.EnforcementHarness,
 	}}
-	_, _, _, err := resolveSandbox(context.Background(), def, t.TempDir())
+	_, err := resolveSandbox(context.Background(), def, t.TempDir(), "pi")
 	if err == nil || !strings.Contains(err.Error(), "not wired") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Codex takes the policy natively: no process wrap, just the translated
+// sandboxPolicy for turn/start.
+func TestCodexHarnessEnforcementTranslatesPolicy(t *testing.T) {
+	workspace := t.TempDir()
+	def := agent.Definition{Harness: "codex", Sandbox: &sandbox.Policy{
+		Filesystem:  sandbox.FilesystemWorkspaceWrite,
+		Network:     sandbox.NetworkOff,
+		Enforcement: sandbox.EnforcementHarness,
+	}}
+	setup, err := resolveSandbox(context.Background(), def, workspace, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Close()
+	if setup.wrap != nil {
+		t.Fatal("codex harness enforcement wrapped the process as well")
+	}
+	if setup.engine["type"] != "workspaceWrite" || setup.engine["networkAccess"] != false {
+		t.Fatalf("engine policy = %+v", setup.engine)
+	}
+	if !strings.Contains(setup.notice, "codex sandboxPolicy") {
+		t.Fatalf("notice = %q", setup.notice)
+	}
+}
+
+// A dimension Codex cannot express stops the run instead of being dropped.
+func TestCodexHarnessEnforcementRefusesAllowlist(t *testing.T) {
+	def := agent.Definition{Harness: "codex", Sandbox: &sandbox.Policy{
+		Filesystem:  sandbox.FilesystemWorkspaceWrite,
+		Network:     sandbox.NetworkAllowlist,
+		Allowlist:   []string{"api.example.com"},
+		Enforcement: sandbox.EnforcementHarness,
+	}}
+	_, err := resolveSandbox(context.Background(), def, t.TempDir(), "codex")
+	if !errors.Is(err, sandbox.ErrUnsupported) {
+		t.Fatalf("err = %v, want ErrUnsupported", err)
+	}
+}
+
+// The container backend is reachable from the product, with the same refusal
+// semantics when the runtime is missing.
+func TestContainerEnforcementProducesWrapper(t *testing.T) {
+	def := agent.Definition{Harness: "sh", Sandbox: &sandbox.Policy{
+		Filesystem:  sandbox.FilesystemWorkspaceWrite,
+		Network:     sandbox.NetworkOff,
+		Enforcement: sandbox.EnforcementContainer,
+		Image:       "curlimages/curl:8.10.1",
+	}}
+	setup, err := resolveSandbox(context.Background(), def, t.TempDir(), "sh")
+	if errors.Is(err, sandbox.ErrUnavailable) {
+		t.Skipf("container runtime unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Close()
+	if setup.wrap == nil {
+		t.Fatal("container enforcement produced no wrapper")
+	}
+	if !strings.Contains(setup.notice, "enforced by container") {
+		t.Fatalf("notice = %q", setup.notice)
 	}
 }

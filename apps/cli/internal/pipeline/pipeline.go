@@ -141,6 +141,9 @@ func Prepare(opts Options) (*Prepared, error) {
 
 	plan, err := binder.Bind(def.Dir, snap, profile,
 		binder.WithStrictIsolation(def.IsStrict()),
+		// The definition's approval posture is translated by the engine
+		// profile, not by a driver branch.
+		binder.WithApprovals(string(def.ApprovalsMode())),
 		binder.WithMCPServers([]binder.MCPServer{{
 			Name:    "lipstick",
 			Command: exe,
@@ -179,12 +182,12 @@ func Project(ctx context.Context, opts Options) (Projection, error) {
 	proj := p.Projection()
 	// Resolving the sandbox here means a dry run reports "this would not be
 	// enforceable" instead of looking healthy and failing at spawn time.
-	_, closeSandbox, notice, err := resolveSandbox(ctx, p.Def, p.Workspace)
+	setup, err := resolveSandbox(ctx, p.Def, p.Workspace, p.Harness)
 	if err != nil {
 		return Projection{}, err
 	}
-	defer closeSandbox()
-	proj.SandboxNotice = notice
+	defer setup.Close()
+	proj.SandboxNotice = setup.notice
 	return proj, nil
 }
 

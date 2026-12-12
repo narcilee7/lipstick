@@ -75,6 +75,14 @@ type Profile struct {
 	// MCPNote is an engine-specific caveat printed with the placement, e.g.
 	// Pi only reading project config in trusted projects.
 	MCPNote string
+	// ApprovalArgs maps a definition's approvals mode ("ask" / "allow" /
+	// "deny") onto engine flags.
+	//
+	// This is data, not a driver branch: it is a fact about one engine's CLI.
+	// An engine that decides permissions internally cannot route them back to
+	// us, so leaving "ask" untranslated is deliberate — the report says so
+	// rather than implying our approval plane covers that engine.
+	ApprovalArgs map[string][]string
 }
 
 // Profiles returns the known placement matrices.
@@ -88,7 +96,15 @@ func Profiles() map[string]Profile {
 			SystemPromptNative: true,
 			SystemPromptArg:    "--append-system-prompt",
 			StrictFlags:        []string{"--bare"},
-			MCPFile:            ".mcp.json",
+			// Claude decides permissions internally: with --print it cannot
+			// hand a prompt back to us unless --permission-prompts host is
+			// wired, which the driver does not implement. So "ask" is left to
+			// the engine, while allow/deny become explicit modes.
+			ApprovalArgs: map[string][]string{
+				"allow": {"--permission-mode", "bypassPermissions"},
+				"deny":  {"--permission-mode", "dontAsk"},
+			},
+			MCPFile: ".mcp.json",
 		},
 		"pi": {
 			Harness:     "pi",
@@ -114,6 +130,9 @@ func Profiles() map[string]Profile {
 			Harness:     "codex",
 			Skills:      SkillsInlineText,
 			ContextFile: "AGENTS.md",
+			// Codex receives approvalPolicy as a protocol parameter and
+			// intercepts decisions back to us, so no CLI mapping is needed.
+			ApprovalArgs: nil,
 			// Codex app-server takes developerInstructions on thread/start,
 			// so persona is native; the driver applies it from SessionSpec.
 			SystemPromptNative: true,
@@ -134,8 +153,15 @@ func ProfileFor(harness string) (Profile, bool) {
 type Option func(*bindOptions)
 
 type bindOptions struct {
-	strict bool
-	mcp    []MCPServer
+	strict    bool
+	mcp       []MCPServer
+	approvals string
+}
+
+// WithApprovals sets the definition's approvals mode ("ask" / "allow" /
+// "deny"). The profile decides what that means for its engine.
+func WithApprovals(mode string) Option {
+	return func(o *bindOptions) { o.approvals = mode }
 }
 
 // WithStrictIsolation disables the engine's ambient discovery (Claude Code's
@@ -194,6 +220,16 @@ func Bind(srcDir string, snap resource.Snapshot, p Profile, opts ...Option) (Pla
 	}
 
 	plan := Plan{Report: resource.Report{Harness: p.Harness}}
+	if o.approvals != "" {
+		if args, ok := p.ApprovalArgs[o.approvals]; ok {
+			plan.Args = append(plan.Args, args...)
+		} else if o.approvals == "ask" {
+			plan.Report.Items = append(plan.Report.Items, resource.Item{
+				Resource: "policy/approvals", Placement: resource.PlacementEmulated,
+				Note: p.Harness + " decides permission prompts itself; lipstick does not intercept them",
+			})
+		}
+	}
 	if o.strict {
 		plan.Args = append(plan.Args, p.StrictFlags...)
 	}
