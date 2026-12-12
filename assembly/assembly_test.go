@@ -177,3 +177,21 @@ func utf8Valid(s string) bool {
 	}
 	return true
 }
+
+// The result carries the budget it ran under and hands the engine-reported
+// prompt size to providers; both are what make context accounting auditable
+// without pretending lipstick tokenizes.
+func TestBudgetAndInputTokensAreObservable(t *testing.T) {
+	p := &stubProvider{name: "x"}
+	a := New(p).WithBudget(123)
+	res, err := a.Assemble(context.Background(), Turn{TurnID: "t1", InputTokens: 999})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Budget != 123 {
+		t.Fatalf("budget = %d", res.Budget)
+	}
+	if p.seen.InputTokens != 999 || p.seen.TurnID != "t1" {
+		t.Fatalf("turn seen = %+v", p.seen)
+	}
+}

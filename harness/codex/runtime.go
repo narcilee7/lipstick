@@ -232,6 +232,7 @@ func (r *runtime) publishApprovalRequest(req *jsonrpc2.Request) protocol.Approva
 	var p struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
+		ItemID  string `json:"itemId"`
 	}
 	if req.Params != nil {
 		_ = json.Unmarshal(*req.Params, &p)
@@ -242,7 +243,11 @@ func (r *runtime) publishApprovalRequest(req *jsonrpc2.Request) protocol.Approva
 		Title:      p.Command,
 		Detail:     *req.Params,
 	}
-	r.bus.Publish(protocol.Event{Type: protocol.EventApprovalRequest, Payload: approvalReq})
+	r.bus.Publish(protocol.Event{
+		Type:     protocol.EventApprovalRequest,
+		Payload:  approvalReq,
+		CausedBy: p.ItemID, // the command/item that needed permission
+	})
 	return approvalReq
 }
 

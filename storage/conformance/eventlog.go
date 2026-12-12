@@ -77,6 +77,27 @@ func RunEventLogSuite(t *testing.T, newLog func() storage.EventLog) {
 		}
 	})
 
+	t.Run("turn metadata round-trips", func(t *testing.T) {
+		log := newLog()
+		ev := durable(protocol.EventToolCall)
+		ev.TurnID = "turn-1"
+		ev.Step = 3
+		ev.CausedBy = "call-9"
+		mustAppend(t, log, "s1", ev)
+
+		events, err := log.Read(ctx, "s1", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 {
+			t.Fatalf("events = %d", len(events))
+		}
+		got := events[0]
+		if got.TurnID != "turn-1" || got.Step != 3 || got.CausedBy != "call-9" {
+			t.Fatalf("metadata = turn %q step %d cause %q", got.TurnID, got.Step, got.CausedBy)
+		}
+	})
+
 	t.Run("read is ordered from cursor", func(t *testing.T) {
 		log := newLog()
 		for i := 0; i < 5; i++ {

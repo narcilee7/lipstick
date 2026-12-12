@@ -34,10 +34,10 @@ func (l *EventLog) Append(ctx context.Context, sessionID string, ev protocol.Eve
 	// SELECT-then-INSERT would need an explicit transaction to be correct.
 	var seq int64
 	row := l.db.QueryRowContext(ctx, `
-INSERT INTO events(session_id, seq, run_id, type, payload, raw)
-VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?), ?, ?, ?, ?)
+INSERT INTO events(session_id, seq, run_id, turn_id, step, caused_by, type, payload, raw)
+VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?)
 RETURNING seq`,
-		sessionID, sessionID, ev.RunID, string(ev.Type), []byte(payload), []byte(ev.Raw))
+		sessionID, sessionID, ev.RunID, ev.TurnID, ev.Step, ev.CausedBy, string(ev.Type), []byte(payload), []byte(ev.Raw))
 	if err := row.Scan(&seq); err != nil {
 		return 0, fmt.Errorf("sqlite: append event: %w", err)
 	}
@@ -46,7 +46,7 @@ RETURNING seq`,
 
 // Read implements storage.EventLog.
 func (l *EventLog) Read(ctx context.Context, sessionID string, from int64, limit int) ([]protocol.Event, error) {
-	query := `SELECT seq, run_id, type, payload, raw FROM events WHERE session_id = ? AND seq > ? ORDER BY seq`
+	query := `SELECT seq, run_id, turn_id, step, caused_by, type, payload, raw FROM events WHERE session_id = ? AND seq > ? ORDER BY seq`
 	args := []any{sessionID, from}
 	if limit > 0 {
 		query += ` LIMIT ?`
@@ -61,19 +61,25 @@ func (l *EventLog) Read(ctx context.Context, sessionID string, from int64, limit
 	var out []protocol.Event
 	for rows.Next() {
 		var (
-			seq     int64
-			runID   string
-			evType  string
-			payload []byte
-			raw     []byte
+			seq      int64
+			runID    string
+			turnID   string
+			step     int
+			causedBy string
+			evType   string
+			payload  []byte
+			raw      []byte
 		)
-		if err := rows.Scan(&seq, &runID, &evType, &payload, &raw); err != nil {
+		if err := rows.Scan(&seq, &runID, &turnID, &step, &causedBy, &evType, &payload, &raw); err != nil {
 			return nil, fmt.Errorf("sqlite: scan event: %w", err)
 		}
 		ev := protocol.Event{
 			Seq:       &seq,
 			SessionID: sessionID,
 			RunID:     runID,
+			TurnID:    turnID,
+			Step:      step,
+			CausedBy:  causedBy,
 			Type:      protocol.EventType(evType),
 			Raw:       json.RawMessage(raw),
 		}

@@ -24,11 +24,14 @@ type Session struct {
 	bound harness.BoundSession
 	ctx   context.Context
 
-	mu     sync.Mutex
-	busy   bool
-	queue  []protocol.Input
-	handle harness.RunHandle
-	closed bool
+	mu    sync.Mutex
+	busy  bool
+	queue []queuedTurn
+	// lastInputTokens is the prompt size the engine reported most recently
+	// (usage event). It is observation for context assembly, not a budget.
+	lastInputTokens int
+	handle          harness.RunHandle
+	closed          bool
 	// history is the bounded durable prefix of the session, kept in memory
 	// for context assembly. The event log remains the source of truth; this
 	// is a read cache so assembling a turn does not need a storage call.
@@ -58,9 +61,18 @@ func (s *Session) Queued() int {
 	return len(s.queue)
 }
 
+// queuedTurn is a waiting input plus the turn id it will be stamped with.
+// Generating the id at Submit time (not at launch) means a turn keeps its
+// identity while it waits behind a running one.
+type queuedTurn struct {
+	id string
+	in protocol.Input
+}
+
 // Submit starts a turn, or queues it behind the active one. It never blocks on
 // the harness: the run's events arrive through the host bus.
 func (s *Session) Submit(in protocol.Input) error {
+	turnID := s.host.cfg.NewID()
 	s.mu.Lock()
 	switch {
 	case s.closed:
@@ -71,29 +83,31 @@ func (s *Session) Submit(in protocol.Input) error {
 			s.mu.Unlock()
 			return ErrQueueFull
 		}
-		s.queue = append(s.queue, in)
+		s.queue = append(s.queue, queuedTurn{id: turnID, in: in})
 		s.mu.Unlock()
 		return nil
 	default:
 		s.busy = true
 		s.mu.Unlock()
-		s.launch(in)
+		s.launch(in, turnID)
 		return nil
 	}
 }
 
 // launch starts a run. The caller has already marked the session busy.
-func (s *Session) launch(in protocol.Input) {
+func (s *Session) launch(in protocol.Input, turnID string) {
 	// Assemble before the run starts: the harness must receive the world
 	// state as part of its prompt, not as a side channel it might ignore.
 	var assembled *assembly.Result
 	if s.host.cfg.Assembler != nil {
 		res, err := s.host.cfg.Assembler.Assemble(s.ctx, assembly.Turn{
-			SessionID: s.id,
-			Agent:     s.host.cfg.AgentInstanceID,
-			Prompt:    harness.PromptText(protocol.Input{Messages: in.Messages}),
-			History:   s.historySnapshot(),
-			Now:       s.host.cfg.Now(),
+			SessionID:   s.id,
+			TurnID:      turnID,
+			Agent:       s.host.cfg.AgentInstanceID,
+			Prompt:      harness.PromptText(protocol.Input{Messages: in.Messages}),
+			History:     s.historySnapshot(),
+			InputTokens: s.inputTokens(),
+			Now:         s.host.cfg.Now(),
 		})
 		if err != nil {
 			s.host.cfg.OnError(fmt.Errorf("host: assemble context: %w", err))
@@ -118,10 +132,17 @@ func (s *Session) launch(in protocol.Input) {
 	s.mu.Unlock()
 
 	s.host.wg.Add(1)
-	go s.pump(h, runID, harness.PromptText(protocol.Input{Messages: in.Messages}), assembled)
+	go s.pump(h, runID, turnID, harness.PromptText(protocol.Input{Messages: in.Messages}), assembled)
 }
 
 // historySnapshot returns a copy of the durable history for providers.
+// inputTokens reports the last engine-reported prompt size.
+func (s *Session) inputTokens() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastInputTokens
+}
+
 func (s *Session) historySnapshot() []protocol.Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,11 +164,13 @@ func (s *Session) recordHistory(ev protocol.Event) {
 	}
 }
 
-func contextPayload(res assembly.Result) *protocol.ContextPayload {
+func contextPayload(res assembly.Result, inputTokens int) *protocol.ContextPayload {
 	p := &protocol.ContextPayload{
-		Bytes:     res.Bytes,
-		Sources:   res.Sources(),
-		Truncated: res.Truncated,
+		Bytes:       res.Bytes,
+		BudgetBytes: res.Budget,
+		InputTokens: inputTokens,
+		Sources:     res.Sources(),
+		Truncated:   res.Truncated,
 	}
 	for _, f := range res.Dropped {
 		p.Dropped = append(p.Dropped, f.Source)
@@ -160,18 +183,47 @@ func contextPayload(res assembly.Result) *protocol.ContextPayload {
 
 // pump forwards the run's events into the host bus and, when the turn ends,
 // starts the next queued input.
-func (s *Session) pump(h harness.RunHandle, runID, prompt string, assembled *assembly.Result) {
+func (s *Session) pump(h harness.RunHandle, runID, turnID, prompt string, assembled *assembly.Result) {
 	defer s.host.wg.Done()
 
-	var said strings.Builder
-	var answer string
-	announced := false
+	var (
+		said      strings.Builder
+		answer    string
+		announced bool
+		step      int
+	)
+
+	// stamp gives every event its turn identity. Durable events advance the
+	// step; ephemeral ones ride the current one, so a delta can be placed
+	// between the structural events around it.
+	stamp := func(ev *protocol.Event) {
+		ev.TurnID = turnID
+		if ev.Type.Durable() {
+			step++
+		}
+		ev.Step = step
+	}
+
 	for ev := range h.Events() {
 		if ev.SessionID == "" {
 			ev.SessionID = s.id
 		}
 		if ev.RunID == "" {
 			ev.RunID = runID
+		}
+		if ev.Type == protocol.EventUsage {
+			if p, ok := protocol.PayloadAs[protocol.UsagePayload](ev); ok && p.InputTokens > 0 {
+				s.mu.Lock()
+				s.lastInputTokens = p.InputTokens
+				s.mu.Unlock()
+			}
+		}
+		if ev.Type == protocol.EventApprovalResolved && ev.CausedBy == "" {
+			// The resolution is caused by the request it answers; using the
+			// approval id keeps the pair navigable in an audit projection.
+			if p, ok := protocol.PayloadAs[protocol.ApprovalResolvedPayload](ev); ok {
+				ev.CausedBy = p.ApprovalID
+			}
 		}
 		// Streaming deltas are ephemeral: they reach live subscribers and are
 		// then dropped. The turn's answer is assembled here and published as
@@ -184,7 +236,7 @@ func (s *Session) pump(h harness.RunHandle, runID, prompt string, assembled *ass
 		}
 		if ev.Type == protocol.EventTurnCompleted && said.Len() > 0 {
 			answer = said.String()
-			s.host.publish(protocol.Event{
+			msg := protocol.Event{
 				SessionID: s.id,
 				RunID:     runID,
 				Type:      protocol.EventAgentMessage,
@@ -192,9 +244,13 @@ func (s *Session) pump(h harness.RunHandle, runID, prompt string, assembled *ass
 				// decoded into pointers, so live and replayed events must
 				// have the same dynamic type or subscribers miss one of them.
 				Payload: &protocol.AgentMessagePayload{Text: answer},
-			})
+			}
+			stamp(&msg)
+			s.host.publish(msg)
+			s.recordHistory(msg)
 			said.Reset()
 		}
+		stamp(&ev)
 		s.host.publish(ev)
 		s.recordHistory(ev)
 		// The contract says a run opens with system_init. The context
@@ -203,12 +259,15 @@ func (s *Session) pump(h harness.RunHandle, runID, prompt string, assembled *ass
 		if !announced {
 			announced = true
 			if assembled != nil {
-				s.host.publish(protocol.Event{
+				ctxEv := protocol.Event{
 					SessionID: s.id,
 					RunID:     runID,
 					Type:      protocol.EventContext,
-					Payload:   contextPayload(*assembled),
-				})
+					Payload:   contextPayload(*assembled, s.inputTokens()),
+				}
+				stamp(&ctxEv)
+				s.host.publish(ctxEv)
+				s.recordHistory(ctxEv)
 			}
 		}
 	}
@@ -240,7 +299,7 @@ func (s *Session) advance() {
 	next := s.queue[0]
 	s.queue = s.queue[1:]
 	s.mu.Unlock()
-	s.launch(next)
+	s.launch(next.in, next.id)
 }
 
 // Interrupt stops the active turn and drops queued ones. Real drivers expose

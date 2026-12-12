@@ -57,9 +57,15 @@ type Fragment struct {
 // Turn is the state a provider may reason about.
 type Turn struct {
 	SessionID string
+	// TurnID is the host-assigned id for this user turn.
+	TurnID string
 	// Agent is the agent instance (definition name) the session belongs to.
 	Agent string
 	RunID string
+	// InputTokens is the last prompt size the engine reported. Providers may
+	// use it to be more conservative; the assembler itself keeps a byte budget
+	// because lipstick does not tokenize (ADR-0004).
+	InputTokens int
 	// Prompt is the text the user (or channel, or delegating agent) sent.
 	Prompt string
 	// History is the session's recent durable events, oldest first. It is a
@@ -95,6 +101,8 @@ type Result struct {
 	Fragments []Fragment // included, in assembly order
 	Dropped   []Fragment // excluded by the budget, in assembly order
 	Bytes     int
+	// Budget is the byte ceiling this assembly ran under.
+	Budget    int
 	Truncated bool
 	Errors    []ProviderError
 }
@@ -214,7 +222,7 @@ func (a *Assembler) Assemble(ctx context.Context, turn Turn) (Result, error) {
 		return all[i].order < all[j].order
 	})
 
-	res := Result{Errors: errs}
+	res := Result{Errors: errs, Budget: a.budget}
 	var b strings.Builder
 	remaining := a.budget
 	included := 0
