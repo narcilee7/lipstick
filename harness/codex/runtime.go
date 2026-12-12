@@ -256,17 +256,52 @@ func (r *runtime) decideApproval(ctx context.Context, conn *jsonrpc2.Conn, req *
 		Type:    protocol.EventApprovalResolved,
 		Payload: protocol.ApprovalResolvedPayload{ApprovalID: approvalReq.ApprovalID, Decision: decision},
 	})
-	_ = conn.Reply(ctx, req.ID, map[string]any{"decision": decisionToWire(decision)})
+	_ = conn.Reply(ctx, req.ID, map[string]any{"decision": decisionToWire(decision, paramsOf(req))})
 }
 
-func decisionToWire(d protocol.ApprovalDecision) string {
+// paramsOf returns the request params without copying when absent.
+func paramsOf(req *jsonrpc2.Request) json.RawMessage {
+	if req == nil || req.Params == nil {
+		return nil
+	}
+	return *req.Params
+}
+
+// decisionToWire maps lipstick's decision onto Codex's own amendment mechanism.
+//
+// "allow_session" means "remember this", and Codex already carries the proposal
+// (execpolicy pattern or network host rule) on the request. Using its fields is
+// the whole point of composing rather than inventing a lipstick-side policy
+// amendment that the engine would not understand.
+func decisionToWire(d protocol.ApprovalDecision, params json.RawMessage) any {
 	switch d {
 	case protocol.DecisionAllow, protocol.DecisionAllowOnce:
 		return "accept"
-	case protocol.DecisionAllowSession:
-		return "acceptForSession"
 	case protocol.DecisionCancel:
 		return "cancel"
+	case protocol.DecisionAllowSession:
+		var p struct {
+			ExecPolicy []string        `json:"proposedExecpolicyAmendment"`
+			Network    json.RawMessage `json:"proposedNetworkPolicyAmendment"`
+		}
+		if len(params) > 0 {
+			_ = json.Unmarshal(params, &p)
+		}
+		if len(p.ExecPolicy) > 0 {
+			return map[string]any{
+				"acceptWithExecpolicyAmendment": map[string]any{
+					"execpolicy_amendment": p.ExecPolicy,
+				},
+			}
+		}
+		if len(p.Network) > 0 && string(p.Network) != "null" {
+			return map[string]any{
+				"applyNetworkPolicyAmendment": map[string]any{
+					"network_policy_amendment": json.RawMessage(p.Network),
+				},
+			}
+		}
+		return "acceptForSession"
 	default:
 		return "decline"
 	}

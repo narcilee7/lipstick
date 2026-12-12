@@ -169,3 +169,61 @@ sandbox:
 		t.Fatal("unknown filesystem mode was accepted")
 	}
 }
+
+func TestEnvironmentsAreParsedValidatedAndDigested(t *testing.T) {
+	dir := writeDef(t, `
+name: multi
+harness: pi
+environments:
+  - kind: browser
+    name: web
+    browser:
+      visible: false
+  - kind: ssh
+    name: prod
+    ssh:
+      addr: bastion.example.com:22
+      user: deploy
+      key_file: ~/.ssh/id_ed25519
+      root: /srv/app
+  - kind: computer
+    name: computer
+    computer:
+      headless: true
+`)
+	def, err := agent.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(def.Environments) != 3 {
+		t.Fatalf("environments = %+v", def.Environments)
+	}
+	if def.Environments[1].SSH.Addr != "bastion.example.com:22" {
+		t.Fatalf("ssh = %+v", def.Environments[1].SSH)
+	}
+
+	plain, err := agent.Load(writeDef(t, "name: multi\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == plain.Digest() {
+		t.Fatal("digest ignored the declared environments")
+	}
+}
+
+func TestInvalidEnvironmentsAreRejected(t *testing.T) {
+	cases := map[string]string{
+		"missing name":   "name: a\nharness: pi\nenvironments:\n  - kind: browser\n",
+		"duplicate name": "name: a\nharness: pi\nenvironments:\n  - {kind: browser, name: web}\n  - {kind: mcp, name: web, mcp: {command: [echo]}}\n",
+		"bad ssh":        "name: a\nharness: pi\nenvironments:\n  - {kind: ssh, name: prod, ssh: {addr: host}}\n",
+		"bad kind":       "name: a\nharness: pi\nenvironments:\n  - {kind: toaster, name: t}\n",
+		"mcp no source":  "name: a\nharness: pi\nenvironments:\n  - {kind: mcp, name: tools}\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := agent.Load(writeDef(t, content)); err == nil {
+				t.Fatal("invalid environment was accepted")
+			}
+		})
+	}
+}

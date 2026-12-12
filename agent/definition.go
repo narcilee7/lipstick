@@ -75,6 +75,9 @@ type Definition struct {
 	// engine decide"; present means lipstick enforces it and refuses to run
 	// unenforced (architecture §9.2, ADR-0009).
 	Sandbox *sandbox.Policy `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
+	// Environments are additional capability sources (browser, SSH, MCP,
+	// computer use). The workspace itself is always available.
+	Environments []Environment `yaml:"environments,omitempty" json:"environments,omitempty"`
 
 	// Dir is where the definition was loaded from. Not serialized: it is
 	// provenance, and it is what resources/ and the binder read.
@@ -160,6 +163,9 @@ func (d Definition) Validate() error {
 			return fmt.Errorf("agent: sandbox: %w", err)
 		}
 	}
+	if err := ValidateEnvironments(d.Environments); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
 	return nil
 }
 
@@ -199,6 +205,11 @@ func (d Definition) Digest() string {
 		fmt.Fprint(h, "sandbox:none\n")
 	} else if data, err := json.Marshal(d.Sandbox); err == nil {
 		fmt.Fprintf(h, "sandbox:%s\n", data)
+	}
+	if len(d.Environments) > 0 {
+		if data, err := json.Marshal(d.Environments); err == nil {
+			fmt.Fprintf(h, "environments:%s\n", data)
+		}
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

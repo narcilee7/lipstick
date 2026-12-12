@@ -445,3 +445,39 @@ func TestSandboxPolicyIsSentOnTurnStart(t *testing.T) {
 	}
 	_, _ = rr.run.Wait()
 }
+
+// "allow_session" maps onto Codex's own amendment mechanism: the proposal rides
+// on the request, so the driver never invents a parallel policy layer.
+func TestDecisionToWireUsesNativeAmendments(t *testing.T) {
+	if got := decisionToWire(protocol.DecisionAllowOnce, nil); got != "accept" {
+		t.Fatalf("allow_once = %v", got)
+	}
+	if got := decisionToWire(protocol.DecisionDeny, nil); got != "decline" {
+		t.Fatalf("deny = %v", got)
+	}
+
+	execOnly := json.RawMessage(`{"proposedExecpolicyAmendment":["git status","git log"]}`)
+	got, ok := decisionToWire(protocol.DecisionAllowSession, execOnly).(map[string]any)
+	if !ok {
+		t.Fatalf("execpolicy decision = %T", decisionToWire(protocol.DecisionAllowSession, execOnly))
+	}
+	amendment, _ := got["acceptWithExecpolicyAmendment"].(map[string]any)
+	rules, _ := amendment["execpolicy_amendment"].([]string)
+	if len(rules) != 2 || rules[0] != "git status" {
+		t.Fatalf("execpolicy amendment = %v", got)
+	}
+
+	netOnly := json.RawMessage(`{"proposedNetworkPolicyAmendment":{"host":"api.example.com","action":"allow"}}`)
+	got, ok = decisionToWire(protocol.DecisionAllowSession, netOnly).(map[string]any)
+	if !ok {
+		t.Fatalf("network decision = %T", got)
+	}
+	if _, ok := got["applyNetworkPolicyAmendment"]; !ok {
+		t.Fatalf("network amendment = %v", got)
+	}
+
+	none := decisionToWire(protocol.DecisionAllowSession, json.RawMessage(`{}`))
+	if none != "acceptForSession" {
+		t.Fatalf("no proposal = %v", none)
+	}
+}

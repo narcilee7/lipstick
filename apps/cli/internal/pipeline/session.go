@@ -164,7 +164,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Workspace, p.SocketPath, opts.Version, delegateConfig{
+	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, delegateConfig{
 		Command:       opts.DelegateAgent,
 		Events:        eventLog,
 		ParentSession: sessionID,

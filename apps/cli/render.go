@@ -25,6 +25,13 @@ func (r runner) describe(proj pipeline.Projection) error {
 	if len(proj.Args) > 0 {
 		fmt.Fprintf(r.Out, "args:      %s\n", strings.Join(proj.Args, " "))
 	}
+	if envs := proj.Definition.Environments; len(envs) > 0 {
+		names := make([]string, 0, len(envs))
+		for _, e := range envs {
+			names = append(names, e.EffectiveName()+"("+e.Kind+")")
+		}
+		fmt.Fprintf(r.Out, "envs:      %s\n", strings.Join(names, ", "))
+	}
 	if proj.SandboxNotice != "" {
 		fmt.Fprintf(r.Out, "%s\n", proj.SandboxNotice)
 	}

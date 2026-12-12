@@ -1,19 +1,21 @@
 package pipeline
 
-// The tool plane is what gives a run hands: an environment session contributes
-// tools to the capability registry, and the MCP ingress serves that registry to
-// the harness. Without this wiring the environment package is a library the
-// agent never touches.
+// The tool plane is what gives a run hands: every environment session
+// contributes tools to one capability registry, and the MCP ingress serves that
+// registry to the harness. Without this wiring the environment package is a
+// library the agent never touches.
 //
-// It is composition only. Each piece keeps its own contract: environment owns
-// the world, capability owns the catalog, gateway/mcp owns the protocol. This
-// file decides their lifecycle for one run.
+// It is composition only. Environment owns the world, capability owns the
+// catalog, gateway/mcp owns the protocol. This file decides their lifecycle for
+// one run: open, bind, serve, revoke, close.
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 
+	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/capability"
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/filesystem"
@@ -21,9 +23,9 @@ import (
 )
 
 type toolPlane struct {
-	env      environment.Environment
-	session  environment.Session
-	binding  *environment.Binding
+	envs     []environment.Environment
+	sessions []environment.Session
+	bindings []*environment.Binding
 	registry *capability.Registry
 	socket   string
 	listener net.Listener
@@ -31,101 +33,122 @@ type toolPlane struct {
 	names    []string
 }
 
-// startToolPlane opens the session's environment, binds its tools, and starts
-// the MCP ingress on socketPath.
+// startToolPlane opens the workspace plus every declared environment, binds all
+// their tools into one registry, and starts the MCP ingress.
 //
 // The listener is bound synchronously: a harness that starts before the socket
 // exists reports "MCP server unavailable" and the tools silently never exist,
 // which is exactly the failure mode ADR-0010 calls a capability lie.
-func startToolPlane(ctx context.Context, workspace, socketPath, version string, extras ...delegateConfig) (*toolPlane, error) {
-	env := filesystem.New(filesystem.Options{
+func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, extras ...delegateConfig) (*toolPlane, error) {
+	built := []environment.Environment{filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,
 		ToolPrefix: "ws",
-	})
-	session, err := env.Open(ctx, environment.SessionSpec{ID: "run", WorkDir: workspace})
+	})}
+	declared, err := buildEnvironments(def)
 	if err != nil {
-		_ = env.Close(ctx)
 		return nil, err
+	}
+	built = append(built, declared...)
+
+	// Tool names are the harness's addressing scheme: a duplicate prefix would
+	// silently shadow one environment's tools with another's.
+	prefixes := map[string]bool{"ws": true}
+	for _, env := range declared {
+		name := env.Info().Name
+		if prefixes[name] {
+			return nil, fmt.Errorf("environment %q: tool prefix collides with another environment", name)
+		}
+		prefixes[name] = true
 	}
 
 	reg := capability.NewRegistry()
 	for _, extra := range extras {
 		if derr := registerDelegate(reg, extra); derr != nil {
-			_ = session.Close(ctx)
-			_ = env.Close(ctx)
 			return nil, derr
 		}
 	}
-	binding, err := environment.BindTools(ctx, session, reg)
-	if err != nil {
-		_ = session.Close(ctx)
-		_ = env.Close(ctx)
+
+	plane := &toolPlane{registry: reg, socket: socketPath}
+	fail := func(err error) (*toolPlane, error) {
+		_ = plane.closeResources(context.Background())
 		return nil, err
+	}
+
+	for _, env := range built {
+		spec := environment.SessionSpec{ID: "run"}
+		if env.Info().Kind == environment.KindFilesystem {
+			spec.WorkDir = workspace
+		}
+		sess, err := env.Open(ctx, spec)
+		if err != nil {
+			plane.envs = append(plane.envs, env)
+			return fail(fmt.Errorf("environment %s: %w", env.Info().Name, err))
+		}
+		plane.envs = append(plane.envs, env)
+		plane.sessions = append(plane.sessions, sess)
+
+		binding, err := environment.BindTools(ctx, sess, reg)
+		if err != nil {
+			return fail(fmt.Errorf("environment %s: bind tools: %w", env.Info().Name, err))
+		}
+		plane.bindings = append(plane.bindings, binding)
+		plane.names = append(plane.names, binding.Tools()...)
 	}
 
 	ln, err := mcp.Listen(socketPath)
 	if err != nil {
-		_ = binding.Close()
-		_ = session.Close(ctx)
-		_ = env.Close(ctx)
-		return nil, err
+		return fail(err)
 	}
+	plane.listener = ln
 	srv, err := mcp.New(reg, mcp.Identity{Name: "lipstick", Version: version})
 	if err != nil {
-		_ = ln.Close()
-		_ = binding.Close()
-		_ = session.Close(ctx)
-		_ = env.Close(ctx)
-		return nil, err
+		return fail(err)
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
+	plane.cancel = cancel
 	go func() {
 		// The accept loop ends when the listener closes; a canceled run is a
 		// normal shutdown, not an error to surface.
 		_ = srv.ServeListener(runCtx, ln)
 	}()
-
-	return &toolPlane{
-		env:      env,
-		session:  session,
-		binding:  binding,
-		registry: reg,
-		socket:   socketPath,
-		listener: ln,
-		cancel:   cancel,
-		names:    binding.Tools(),
-	}, nil
+	return plane, nil
 }
 
-// Close revokes the session's tools, then stops the ingress. Order matters:
-// the registry must stop advertising a tool before the environment behind it
-// goes away, or a harness can call into a closed world.
+// Close revokes tools, then stops the ingress, then closes the worlds. Order
+// matters: the registry must stop advertising a tool before the environment
+// behind it goes away.
 func (p *toolPlane) Close(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	p.cancel()
+	if p.cancel != nil {
+		p.cancel()
+	}
 	if p.listener != nil {
 		_ = p.listener.Close()
 	}
+	return p.closeResources(ctx)
+}
+
+func (p *toolPlane) closeResources(ctx context.Context) error {
 	var firstErr error
-	if p.binding != nil {
-		if err := p.binding.Close(); err != nil {
+	note := func(err error) {
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if p.session != nil {
-		if err := p.session.Close(ctx); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	for i := len(p.bindings) - 1; i >= 0; i-- {
+		note(p.bindings[i].Close())
 	}
-	if p.env != nil {
-		if err := p.env.Close(ctx); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	for i := len(p.sessions) - 1; i >= 0; i-- {
+		note(p.sessions[i].Close(ctx))
 	}
+	for i := len(p.envs) - 1; i >= 0; i-- {
+		note(p.envs[i].Close(ctx))
+	}
+	p.bindings, p.sessions, p.envs = nil, nil, nil
 	if p.socket != "" {
 		_ = os.Remove(p.socket)
 	}

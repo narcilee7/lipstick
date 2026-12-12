@@ -28,3 +28,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0021](./0021-mcp-placement-pi-codex.md) | Pi `.pi/mcp.json` + Codex `-c mcp_servers.*`：工具面三引擎接通 | accepted |
 | [0022](./0022-codex-sandbox-policy.md) | Codex sandboxPolicy 注入：schema 取自 `generate-json-schema`，`SandboxConfigurable` 覆盖 resume | accepted |
 | [0023](./0023-container-backend.md) | 容器后端：CLI 驱 OCI、挂载/网络/进程限制映射，过 conformance，需显式镜像 | accepted |
+| [0024](./0024-environments-and-amendment.md) | 环境即 driver：browser/ssh/mcp 声明、Computer Use 走 Playwright MCP、修正案走 Codex 原生字段 | accepted |
