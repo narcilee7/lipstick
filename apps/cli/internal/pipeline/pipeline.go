@@ -24,6 +24,7 @@ import (
 
 	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
+	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
 	"github.com/lipstick-dev/lipstick/storage"
@@ -49,6 +50,16 @@ type Options struct {
 	// NoPersist is ignored when they are provided.
 	Registry storage.Store
 	EventLog storage.EventLog
+
+	// Memory, when set, is the durable memory scope shared by a long-lived
+	// surface. One Store instance serializes writes across sessions and the
+	// dreaming job; opening a Store per session would let concurrent
+	// read-modify-write cycles lose entries.
+	Memory *memory.Store
+
+	// NoRecord disables the turn recorder. Background maintenance runs
+	// (dreaming) must not append their own prompts to the agent's memory.
+	NoRecord bool
 }
 
 // Projection is the answer to "what would this run do", with no side effects.

@@ -175,6 +175,7 @@ func RunRegistrySuite(t *testing.T, newStore func() storage.Store) {
 		must(t, s.Sessions().Upsert(ctx, storage.SessionRecord{
 			ID: "s1", AgentInstanceID: "a1", Name: "main::telegram:dm:42",
 			Provider: "anthropic", Model: "claude-fast",
+			RefDriver: "claude", RefValue: "sess_abc",
 			CreatedAt: now, UpdatedAt: now,
 		}))
 		got, err := s.Sessions().Get(ctx, "s1")
@@ -183,6 +184,23 @@ func RunRegistrySuite(t *testing.T, newStore func() storage.Store) {
 		}
 		if got.Provider != "anthropic" || got.Model != "claude-fast" {
 			t.Fatalf("model = %q/%q, want anthropic/claude-fast", got.Provider, got.Model)
+		}
+		// The resumable handle is what a daemon reopens the conversation with
+		// after a restart; losing it silently starts a fresh session.
+		if got.RefDriver != "claude" || got.RefValue != "sess_abc" {
+			t.Fatalf("ref = %q/%q, want claude/sess_abc", got.RefDriver, got.RefValue)
+		}
+		// Updating the handle must not clone the session.
+		must(t, s.Sessions().Upsert(ctx, storage.SessionRecord{
+			ID: "s1", AgentInstanceID: "a1", Name: "main::telegram:dm:42",
+			RefDriver: "claude", RefValue: "sess_def", CreatedAt: now, UpdatedAt: now,
+		}))
+		got, err = s.Sessions().Get(ctx, "s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RefValue != "sess_def" {
+			t.Fatalf("ref after update = %q", got.RefValue)
 		}
 		// Empty preference means "harness default" and must survive as empty.
 		must(t, s.Sessions().Upsert(ctx, storage.SessionRecord{ID: "s2", AgentInstanceID: "a1", CreatedAt: now}))

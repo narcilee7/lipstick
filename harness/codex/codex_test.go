@@ -359,9 +359,6 @@ func TestCapabilitiesMatchWiring(t *testing.T) {
 	if capabilities.SandboxPolicyInjection {
 		t.Fatal("claims sandboxPolicy injection; turn/start does not carry it yet")
 	}
-	if capabilities.CustomTools {
-		t.Fatal("claims custom tools although no MCP configuration path is written")
-	}
 }
 
 // The engine is the authority on its own version: the handshake must replace

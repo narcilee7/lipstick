@@ -26,15 +26,17 @@ type Options struct {
 }
 
 // capabilities is what this driver actually wires. Removed claims that the
-// engine supports but this driver never exercises: fork (no Forkable), custom
-// tools (no workspace config is written; the tool plane reports lossy), and
+// engine supports but this driver never exercises: fork (no Forkable) and
 // sandboxPolicy injection (turn/start does not carry it yet — ADR-0013 leaves
-// that to a verified translation).
+// that to a verified translation). Custom tools are real: the binder passes
+// mcp_servers.* through Codex's `-c` config overrides (verified against the
+// installed CLI's `mcp list`).
 var capabilities = harness.CapabilitySet{
 	Streaming:          true,
 	SessionResume:      true,
 	Steering:           "single", // turn/steer, no queue semantics
-	CustomSystemPrompt: true,     // developerInstructions on thread/start
+	CustomTools:        true,
+	CustomSystemPrompt: true, // developerInstructions on thread/start
 	Approval:           "intercept",
 }
 

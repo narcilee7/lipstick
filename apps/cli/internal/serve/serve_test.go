@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/serve"
 	"github.com/lipstick-dev/lipstick/channel"
 	channelfake "github.com/lipstick-dev/lipstick/channel/fake"
+	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
@@ -155,5 +157,90 @@ func TestServeRejectsUnpairedIdentity(t *testing.T) {
 	case <-done:
 	case <-time.After(15 * time.Second):
 		t.Fatal("serve did not stop")
+	}
+}
+
+type countingDreamer struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (d *countingDreamer) Consolidate(context.Context, memory.DreamRequest) (memory.Consolidation, error) {
+	d.mu.Lock()
+	d.calls++
+	d.mu.Unlock()
+	return memory.Consolidation{Curated: []byte("# Memory\n- consolidated by dream\n")}, nil
+}
+
+func (d *countingDreamer) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.calls
+}
+
+// Dreaming runs off the critical path: a ticker asks the memory store for one
+// pass, and the store persists whatever the dreamer proposes.
+func TestDreamingRunsOnInterval(t *testing.T) {
+	dir := definition(t)
+	state := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Seed a daily log so Dream has material; an empty scope is skipped by
+	// design (no model call for nothing).
+	seed, err := memory.Open(filepath.Join(state, "memory", "daemon"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.AppendDaily(ctx, memory.Entry{
+		At:         time.Now(),
+		Text:       "user: ship on Friday",
+		Provenance: memory.Provenance{Source: memory.SourceUser, Trust: memory.Trusted},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
+	dreamer := &countingDreamer{}
+	var log bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- serve.Run(ctx, serve.Config{
+			Options:       pipeline.Options{AgentDir: dir, StateDir: state, Version: "test"},
+			Channels:      []channel.Channel{ch},
+			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
+			DreamEvery:    50 * time.Millisecond,
+			Dreamer:       dreamer,
+			Notify:        &log,
+		})
+	}()
+
+	if !ch.WaitReady(5 * time.Second) {
+		t.Fatalf("channel did not start; log:\n%s", log.String())
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for dreamer.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if dreamer.count() == 0 {
+		t.Fatalf("dream never ran; log:\n%s", log.String())
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v; log:\n%s", err, log.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("serve did not stop; log:\n%s", log.String())
+	}
+
+	curated, err := os.ReadFile(filepath.Join(state, "memory", "daemon", "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("curated memory missing: %v", err)
+	}
+	if !strings.Contains(string(curated), "consolidated by dream") {
+		t.Fatalf("dream result not persisted:\n%s", curated)
 	}
 }

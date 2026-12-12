@@ -22,3 +22,7 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0015](./0015-cli-layering.md) | CLI 分层：命令 / pipeline 组合 / 终端呈现 / 状态路径四层，依赖单向 | accepted |
 | [0016](./0016-tui-surface.md) | TUI 接入：`lipstick tui` 复用 pipeline，Session 即 Controller，屏幕模式属命令层 | accepted |
 | [0017](./0017-serve.md) | `serve`：同一 pipeline 由 gateway 驱动，每会话一 Session，owner 引导 + pairing，回答必须送达 | accepted |
+| [0018](./0018-session-resume.md) | 跨重启续接：持久化 driver SessionRef，Resume 失败可见回退 | accepted |
+| [0019](./0019-dreaming.md) | dreaming 调度：daemon 定时调用 Store.Dream，默认 Dreamer 是同一 pipeline 的后台 run | accepted |
+| [0020](./0020-http-face.md) | HTTP/SSE 面：状态、事件回放/订阅、发送、审批，token 或 loopback | accepted |
+| [0021](./0021-mcp-placement-pi-codex.md) | Pi `.pi/mcp.json` + Codex `-c mcp_servers.*`：工具面三引擎接通 | accepted |

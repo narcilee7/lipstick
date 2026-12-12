@@ -33,6 +33,9 @@ func newServeCmd() *cobra.Command {
 		feishuSec   string
 		owner       string
 		approvalTTL time.Duration
+		dreamEvery  time.Duration
+		httpAddr    string
+		httpToken   string
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -72,6 +75,9 @@ func newServeCmd() *cobra.Command {
 				Channels:        channelList,
 				OwnerIdentity:   ownerID,
 				ApprovalTimeout: approvalTTL,
+				DreamEvery:      dreamEvery,
+				HTTPAddr:        httpAddr,
+				HTTPToken:       httpToken,
 				Notify:          cmd.ErrOrStderr(),
 			})
 		},
@@ -86,6 +92,9 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&feishuSec, "feishu-app-secret", "", "Feishu app secret")
 	cmd.Flags().StringVar(&owner, "owner", "", "owner handle to pre-bind, e.g. telegram:12345 or feishu:ou_xxx")
 	cmd.Flags().DurationVar(&approvalTTL, "approval-timeout", 10*time.Minute, "how long an approval may sit unanswered")
+	cmd.Flags().DurationVar(&dreamEvery, "dream-every", 0, "consolidate memory on this interval (0 disables)")
+	cmd.Flags().StringVar(&httpAddr, "http-addr", "", "serve the HTTP/SSE face on this address (e.g. 127.0.0.1:7777)")
+	cmd.Flags().StringVar(&httpToken, "http-token", "", "bearer token for the HTTP face; required beyond loopback")
 	_ = cmd.MarkFlagRequired("agent")
 	return cmd
 }

@@ -366,8 +366,8 @@ func TestMCPServersDeclaredPerEngine(t *testing.T) {
 		t.Fatalf("report item = %+v", item)
 	}
 
-	// Codex declares MCP servers outside the workspace; saying so beats
-	// pretending the tools are reachable.
+	// Codex takes servers as `-c` config overrides (verified against the CLI:
+	// `codex mcp list -c mcp_servers.<name>.command=...` lists the server).
 	codex, _ := binder.ProfileFor("codex")
 	plan, err = binder.Bind(dir, snap, codex, binder.WithMCPServers(servers))
 	if err != nil {
@@ -376,8 +376,30 @@ func TestMCPServersDeclaredPerEngine(t *testing.T) {
 	if _, ok := fileOf(plan, ".mcp.json"); ok {
 		t.Fatal("codex has no workspace MCP file; a config was fabricated")
 	}
-	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementLossy {
+	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementNative {
 		t.Fatalf("report item = %+v", item)
+	}
+	argText := strings.Join(plan.Args, " ")
+	if !strings.Contains(argText, `-c mcp_servers.lipstick.command="/usr/local/bin/lipstick"`) {
+		t.Fatalf("codex args = %v", plan.Args)
+	}
+	if !strings.Contains(argText, `mcp_servers.lipstick.args=["mcp","--stdio","--upstream","/tmp/mcp.sock"]`) {
+		t.Fatalf("codex args = %v", plan.Args)
+	}
+
+	// Pi reads the same JSON shape from .pi/mcp.json in the project.
+	pi, _ := binder.ProfileFor("pi")
+	plan, err = binder.Bind(dir, snap, pi, binder.WithMCPServers(servers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fileOf(plan, ".pi/mcp.json"); !ok {
+		t.Fatalf("pi plan lacks .pi/mcp.json: %v", paths(plan))
+	}
+	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementNative {
+		t.Fatalf("report item = %+v", item)
+	} else if !strings.Contains(item.Note, ".pi/mcp.json") || !strings.Contains(item.Note, "trusted") {
+		t.Fatalf("pi note = %q", item.Note)
 	}
 
 	// Strict isolation turns MCP discovery off, so the declaration would be

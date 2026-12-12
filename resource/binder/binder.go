@@ -64,9 +64,17 @@ type Profile struct {
 	// drops CLAUDE.md auto-discovery and restricts auth to an API key, which
 	// is the owner's trade-off to make, not the framework's.
 	StrictFlags []string
-	// MCPFile is the config file MCP servers are declared in. Empty means the
-	// engine needs its config edited elsewhere, which the report calls out.
+	// MCPFile is the workspace config file MCP servers are declared in
+	// (Claude .mcp.json, Pi .pi/mcp.json). Empty means the engine does not
+	// read one from the workspace.
 	MCPFile string
+	// MCPArg is the CLI config-override flag for engines that take MCP servers
+	// as flags rather than a file (Codex: `-c key=value`). Empty means the
+	// engine has no such mechanism.
+	MCPArg string
+	// MCPNote is an engine-specific caveat printed with the placement, e.g.
+	// Pi only reading project config in trusted projects.
+	MCPNote string
 }
 
 // Profiles returns the known placement matrices.
@@ -87,6 +95,11 @@ func Profiles() map[string]Profile {
 			Skills:      SkillsWorkspaceDir,
 			SkillDir:    "skills",
 			ContextFile: "AGENTS.md",
+			// Pi reads .pi/mcp.json in the project (and the global
+			// ~/.pi/agent/mcp.json); the project file keeps the definition
+			// self-contained.
+			MCPFile: ".pi/mcp.json",
+			MCPNote: "Pi reads the project config only in trusted projects",
 		},
 		// The scripted driver used by tests and conformance. It reads the
 		// workspace like Pi does, so the projection under test is a real one
@@ -104,10 +117,9 @@ func Profiles() map[string]Profile {
 			// Codex app-server takes developerInstructions on thread/start,
 			// so persona is native; the driver applies it from SessionSpec.
 			SystemPromptNative: true,
-			// Codex declares MCP servers in its own config file, which is
-			// outside the workspace; the plan reports that rather than
-			// pretending it was injected.
-			MCPFile: "",
+			// Codex has no workspace MCP file, but it accepts config
+			// overrides on the command line, including mcp_servers.*.
+			MCPArg: "-c",
 		},
 	}
 }
@@ -408,19 +420,39 @@ func placeMCP(p Profile, plan *Plan, servers []MCPServer, strict bool) {
 	for _, s := range servers {
 		item := resource.Item{Resource: "tool/" + s.Name}
 		switch {
-		case p.MCPFile == "":
+		case p.MCPFile == "" && p.MCPArg == "":
 			item.Placement = resource.PlacementLossy
 			item.Note = "this engine declares MCP servers in its own configuration, outside the workspace; " +
 				"lipstick started the server but did not wire it"
-		case strict:
+		case strict && p.MCPFile != "":
 			item.Placement = resource.PlacementEmulated
 			item.Note = "strict isolation disables MCP discovery; the server is running but unreachable"
-		default:
+		case p.MCPFile != "":
 			item.Placement = resource.PlacementNative
 			item.Note = "declared in " + p.MCPFile
+			if p.MCPNote != "" {
+				item.Note += "; " + p.MCPNote
+			}
+		default:
+			item.Placement = resource.PlacementNative
+			item.Note = "declared through " + p.MCPArg + " config overrides"
 		}
 		plan.Report.Items = append(plan.Report.Items, item)
 	}
+	// Codex-style engines take servers as config overrides on argv.
+	if p.MCPArg != "" {
+		for _, srv := range servers {
+			if srv.Name == "" || srv.Command == "" {
+				continue
+			}
+			key := "mcp_servers." + srv.Name
+			plan.Args = append(plan.Args, p.MCPArg, key+".command="+tomlString(srv.Command))
+			if len(srv.Args) > 0 {
+				plan.Args = append(plan.Args, p.MCPArg, key+".args="+tomlArray(srv.Args))
+			}
+		}
+	}
+
 	if p.MCPFile == "" || strict {
 		return
 	}
@@ -451,6 +483,24 @@ func placeMCP(p Profile, plan *Plan, servers []MCPServer, strict bool) {
 		Content: append(data, '\n'),
 		Mode:    0o600, // the file names executable tool servers; not world-readable
 	})
+}
+
+// tomlString renders a TOML basic string. Tool paths and argument values are
+// simple, but quoting is still done rather than interpolated: a path with a
+// space or a quote must not turn into two config keys.
+func tomlString(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
+}
+
+// tomlArray renders a TOML array of strings.
+func tomlArray(items []string) string {
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = tomlString(item)
+	}
+	return "[" + strings.Join(parts, ",") + "]"
 }
 
 func findFile(files []resource.File, relPath string) (resource.File, bool) {

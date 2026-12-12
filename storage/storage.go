@@ -33,8 +33,14 @@ type SessionRecord struct {
 	// definition's default). Empty means "no preference": the harness keeps
 	// its own default. lipstick carries the decision; it never proxies model
 	// traffic (architecture §3.3).
-	Provider  string
-	Model     string
+	Provider string
+	Model    string
+	// RefDriver and RefValue are the driver-encoded resumable handle
+	// (Claude session id, Codex thread id, Pi session path). Persisting them
+	// is what lets a daemon reopen the same conversation after a restart
+	// instead of starting a new harness session under an old id.
+	RefDriver string
+	RefValue  string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

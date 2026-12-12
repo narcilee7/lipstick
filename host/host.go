@@ -240,9 +240,45 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 	if spec.Model == "" {
 		spec.Model = opts.Model
 	}
-	bound, err := rt.NewSession(ctx, spec)
-	if err != nil {
-		return nil, fmt.Errorf("host: open session: %w", err)
+
+	// A stored driver handle means this id existed before (daemon restart,
+	// resumed CLI session). Reopening the engine session is what makes
+	// "same session after a restart" true rather than a fresh conversation
+	// under an old identity.
+	var existing storage.SessionRecord
+	ref := harness.SessionRef{}
+	if h.cfg.Store != nil {
+		rec, gerr := h.cfg.Store.Sessions().Get(ctx, opts.ID)
+		switch {
+		case gerr == nil:
+			existing = rec
+			ref = harness.SessionRef{Driver: rec.RefDriver, Value: rec.RefValue}
+		case !errors.Is(gerr, storage.ErrNotFound):
+			h.cfg.OnError(fmt.Errorf("host: read session record: %w", gerr))
+		}
+	}
+
+	var (
+		bound harness.BoundSession
+		err   error
+	)
+	if ref.Value != "" {
+		if resumable, ok := rt.(harness.Resumable); ok {
+			bound, err = resumable.Resume(ctx, ref)
+			if err != nil {
+				// The engine may have garbage-collected the session or the
+				// handle may be from another driver. A fresh session is the
+				// honest fallback; the failure is reported, not hidden.
+				h.cfg.OnError(fmt.Errorf("host: resume session %s: %w (starting fresh)", opts.ID, err))
+				bound = nil
+			}
+		}
+	}
+	if bound == nil {
+		bound, err = rt.NewSession(ctx, spec)
+		if err != nil {
+			return nil, fmt.Errorf("host: open session: %w", err)
+		}
 	}
 
 	s := &Session{
@@ -258,13 +294,20 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 
 	if h.cfg.Store != nil {
 		now := h.cfg.Now()
+		created := now
+		if !existing.CreatedAt.IsZero() {
+			created = existing.CreatedAt // birth time is immutable
+		}
+		boundRef := bound.Ref()
 		rec := storage.SessionRecord{
 			ID:              opts.ID,
 			AgentInstanceID: h.cfg.AgentInstanceID,
 			Name:            opts.Name,
 			Provider:        opts.Provider,
 			Model:           opts.Model,
-			CreatedAt:       now,
+			RefDriver:       boundRef.Driver,
+			RefValue:        boundRef.Value,
+			CreatedAt:       created,
 			UpdatedAt:       now,
 		}
 		if err := h.cfg.Store.Sessions().Upsert(ctx, rec); err != nil {

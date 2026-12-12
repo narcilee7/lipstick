@@ -81,9 +81,12 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	// scope in, capture what the agent wrote back out. It is also the source
 	// the per-turn context provider retrieves from, so continuity and retrieval
 	// come from the same store instead of two half-loops.
-	memStore, err := memory.Open(filepath.Join(p.StateDir, "memory", state.Sanitize(p.Def.Name)))
-	if err != nil {
-		return nil, err
+	memStore := opts.Memory
+	if memStore == nil {
+		memStore, err = memory.Open(filepath.Join(p.StateDir, "memory", state.Sanitize(p.Def.Name)))
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Adopt anything already in the workspace before overwriting it: the
 	// workspace is persistent, and edits from the previous run are the newest
@@ -115,7 +118,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Model:     p.Def.Model,
 		Wrap:      wrap,
 		Assembler: assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget),
-		Recorder:  memory.NewRecorder(memStore),
+	}
+	if !opts.NoRecord {
+		cfg.Recorder = memory.NewRecorder(memStore)
 	}
 
 	switch {

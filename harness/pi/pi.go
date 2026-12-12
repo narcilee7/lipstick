@@ -14,13 +14,14 @@ import (
 // capabilities is what this driver actually wires, not what Pi can do.
 //
 // Removed claims that were never implemented: fork (no Forkable), model switch
-// (no ModelSwitchable), compaction (no CompactionControl), approval observation
-// (the event converter surfaces no approval frames), and custom tools (no MCP
-// configuration path is written for Pi, so the tool plane reports lossy).
+// (no ModelSwitchable), compaction (no CompactionControl) and approval
+// observation (the event converter surfaces no approval frames). Custom tools
+// are real: the binder writes .pi/mcp.json, which Pi reads in the project.
 var capabilities = harness.CapabilitySet{
 	Streaming:      true,
 	SessionResume:  true,
 	Steering:       "queued",
+	CustomTools:    true,
 	SkillInjection: true, // skills are workspace files the agent reads on demand
 	Approval:       "none",
 	// No documented RPC mechanism sets the system prompt; the binder injects

@@ -37,6 +37,57 @@ type manager struct {
 
 	mu      sync.Mutex
 	entries map[string]*entry
+	hub     *hub
+}
+
+// hub fans a session's live events out to HTTP subscribers. Unlike the durable
+// log it may drop: replay is the audit truth, the stream is a view.
+type hub struct {
+	mu   sync.Mutex
+	subs map[string]map[chan protocol.Event]struct{}
+}
+
+func newHub() *hub { return &hub{subs: make(map[string]map[chan protocol.Event]struct{})} }
+
+func (h *hub) subscribe(sessionID string) (<-chan protocol.Event, func()) {
+	ch := make(chan protocol.Event, 64)
+	h.mu.Lock()
+	set, ok := h.subs[sessionID]
+	if !ok {
+		set = make(map[chan protocol.Event]struct{})
+		h.subs[sessionID] = set
+	}
+	set[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		if set, ok := h.subs[sessionID]; ok {
+			delete(set, ch)
+			if len(set) == 0 {
+				delete(h.subs, sessionID)
+			}
+			close(ch)
+		}
+		h.mu.Unlock()
+	}
+}
+
+func (h *hub) publish(sessionID string, ev protocol.Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.subs[sessionID] {
+		select {
+		case ch <- ev:
+		default:
+			// A stalled reader loses live frames, never the durable log.
+		}
+	}
+}
+
+// Subscribe implements httpapi's live source.
+func (m *manager) Subscribe(sessionID string) (<-chan protocol.Event, func(), error) {
+	ch, release := m.hub.subscribe(sessionID)
+	return ch, release, nil
 }
 
 func newManager(ctx context.Context, base pipeline.Options, db *sqlite.DB) *manager {
@@ -45,6 +96,7 @@ func newManager(ctx context.Context, base pipeline.Options, db *sqlite.DB) *mana
 		base:    base,
 		db:      db,
 		entries: make(map[string]*entry),
+		hub:     newHub(),
 	}
 }
 
@@ -127,6 +179,7 @@ func (m *manager) forward(sessionID string, sess *pipeline.Session) {
 			if !ok {
 				return
 			}
+			m.hub.publish(sessionID, ev)
 			if m.dispatch != nil {
 				_ = m.dispatch(m.ctx, sessionID, ev)
 			}

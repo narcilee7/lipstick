@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
@@ -25,6 +26,8 @@ import (
 	"github.com/lipstick-dev/lipstick/channel"
 	"github.com/lipstick-dev/lipstick/gateway"
 	"github.com/lipstick-dev/lipstick/gateway/edge"
+	"github.com/lipstick-dev/lipstick/gateway/httpapi"
+	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 
@@ -55,6 +58,17 @@ type Config struct {
 	// Notify receives operator-facing progress (pairing codes, loss report).
 	// Nil discards them.
 	Notify io.Writer
+	// DreamEvery schedules memory consolidation. Zero leaves it off. The
+	// first pass runs one interval after startup, never during it.
+	DreamEvery time.Duration
+	// Dreamer replaces the default harness-backed consolidator. Tests use a
+	// stub; production uses the agent's own harness.
+	Dreamer memory.Dreamer
+	// HTTPAddr enables the HTTP face (status, event replay/SSE, send,
+	// approvals). Empty disables it. Loopback-only unless HTTPToken is set.
+	HTTPAddr string
+	// HTTPToken is the bearer token required when bound beyond loopback.
+	HTTPToken string
 }
 
 // Run serves until ctx is canceled. Every session it started is closed (which
@@ -78,6 +92,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer func() { _ = db.Close() }()
 
+	stateDir, err := state.Dir(cfg.Options.StateDir)
+	if err != nil {
+		return err
+	}
 	base := cfg.Options
 	base.Registry = db.Store()
 	base.EventLog = db.EventLog()
@@ -89,6 +107,14 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	proj := prep.Projection()
+
+	// One memory scope shared by sessions and dreaming: two Store instances on
+	// the same files would lose concurrent read-modify-write cycles.
+	memStore, err := memory.Open(filepath.Join(stateDir, "memory", state.Sanitize(proj.Definition.Name)))
+	if err != nil {
+		return err
+	}
+	base.Memory = memStore
 	if !proj.Report.Empty() {
 		fmt.Fprintln(notify, proj.Report.String())
 	}
@@ -111,7 +137,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}),
 	})
 
-	sessions := newManager(ctx, base, db)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	sessions := newManager(runCtx, base, db)
 	gw, err := gateway.New(gateway.Config{
 		AgentInstanceID: proj.Definition.Name,
 		Registry:        db.Store(),
@@ -135,11 +163,26 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	fmt.Fprintf(notify, "serve: agent %q on %v\n", proj.Definition.Name, names)
 
+	dreamCtx, stopDream := context.WithCancel(ctx)
+	dreamDone := make(chan struct{})
+	if cfg.DreamEvery > 0 {
+		dreamer := cfg.Dreamer
+		if dreamer == nil {
+			dreamer = NewHarnessDreamer(base, notify)
+		}
+		go func() {
+			defer close(dreamDone)
+			dreamLoop(dreamCtx, memStore, dreamer, cfg.DreamEvery, notify)
+		}()
+	} else {
+		close(dreamDone)
+	}
+
 	sweepInterval := cfg.SweepInterval
 	if sweepInterval <= 0 {
 		sweepInterval = DefaultSweepInterval
 	}
-	sweepCtx, stopSweep := context.WithCancel(ctx)
+	sweepCtx, stopSweep := context.WithCancel(runCtx)
 	sweepDone := make(chan struct{})
 	go func() {
 		defer close(sweepDone)
@@ -157,9 +200,46 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}()
 
-	serveErr := gw.Serve(ctx)
+	httpDone := make(chan error, 1)
+	if cfg.HTTPAddr != "" {
+		api, aerr := httpapi.New(httpapi.Config{
+			Store:     db.Store(),
+			EventLog:  db.EventLog(),
+			Sink:      sessions,
+			Approver:  sessions,
+			Subscribe: sessions.Subscribe,
+			Token:     cfg.HTTPToken,
+		})
+		if aerr != nil {
+			stopSweep()
+			<-sweepDone
+			stopDream()
+			<-dreamDone
+			return aerr
+		}
+		ln, lerr := api.Listen(cfg.HTTPAddr)
+		if lerr != nil {
+			stopSweep()
+			<-sweepDone
+			stopDream()
+			<-dreamDone
+			return lerr
+		}
+		fmt.Fprintf(notify, "serve: http on %s\n", ln.Addr())
+		go func() { httpDone <- api.ServeListener(runCtx, ln) }()
+	} else {
+		close(httpDone)
+	}
+
+	serveErr := gw.Serve(runCtx)
+	cancelRun()
+	if httpErr := <-httpDone; httpErr != nil && serveErr == nil {
+		serveErr = httpErr
+	}
 	stopSweep()
 	<-sweepDone
+	stopDream()
+	<-dreamDone
 	sessions.Close(context.Background())
 
 	if serveErr != nil && !errors.Is(serveErr, context.Canceled) {
@@ -183,4 +263,31 @@ func bindOwner(ctx context.Context, registry storage.Store, principal string, id
 		return fmt.Errorf("serve: bind owner identity: %w", err)
 	}
 	return nil
+}
+
+// dreamLoop runs one consolidation pass per tick. Failures are reported and
+// skipped: dreaming is off the critical path by definition.
+func dreamLoop(ctx context.Context, store *memory.Store, dreamer memory.Dreamer, every time.Duration, notify io.Writer) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			res, err := store.Dream(ctx, dreamer, memory.DreamOptions{})
+			if err != nil {
+				if ctx.Err() == nil {
+					fmt.Fprintf(notify, "dream: %v\n", err)
+				}
+				continue
+			}
+			switch {
+			case res.Skipped:
+				fmt.Fprintf(notify, "dream: skipped (%s)\n", res.Reason)
+			case res.Changed:
+				fmt.Fprintf(notify, "dream: consolidated (curated=%v facts=%d)\n", res.Curated, res.Facts)
+			}
+		}
+	}
 }
