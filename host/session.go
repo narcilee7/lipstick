@@ -9,6 +9,7 @@ import (
 
 	"github.com/lipstick-dev/lipstick/assembly"
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/runwatch"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
@@ -286,7 +287,7 @@ func (s *Session) pump(h harness.RunHandle, runID, turnID, prompt string, assemb
 		}
 	}
 
-	if _, err := h.Wait(); err != nil && !errors.Is(err, context.Canceled) {
+	if _, err := h.Wait(); err != nil && !errors.Is(err, context.Canceled) && !s.endedByBudget(err) {
 		// A closed stream is a dead harness, not a protocol event; report it
 		// so the UI can say why the turn stopped.
 		s.host.fail(s.id, fmt.Errorf("host: run ended: %w", err))
@@ -381,6 +382,22 @@ func (s *Session) charge(tokens int) (string, bool) {
 		return fmt.Sprintf("budget: daily token limit reached (%d > %d)", daily, limitD), true
 	}
 	return "", false
+}
+
+// endedByBudget reports a stream end that this host caused, by stopping the run
+// at a token ceiling.
+//
+// The ceiling's own error event is already durable and specific ("session token
+// limit reached (21989 > 200)"). Letting the engine's stream end also surface as
+// "run ended: event stream ended" adds a second, vaguer error that reads like a
+// harness failure and buries the real reason.
+func (s *Session) endedByBudget(err error) bool {
+	if !errors.Is(err, runwatch.ErrStreamEnded) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.budgetHit
 }
 
 func (s *Session) markBudget() {

@@ -1,9 +1,13 @@
 package host
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/lipstick-dev/lipstick/internal/runwatch"
 )
 
 func TestChargeStopsPastTheSessionLimit(t *testing.T) {
@@ -53,4 +57,35 @@ func TestChargeStopsWhenTheLedgerFails(t *testing.T) {
 	if !over || !strings.Contains(reason, "could not be recorded") {
 		t.Fatalf("over=%v reason=%q", over, reason)
 	}
+}
+
+// Once the ceiling stops a run, the stream ends because we ended it. That end
+// must not surface as a second, vaguer error ("run ended: event stream
+// ended"), which reads like a harness failure and buries the specific reason
+// the reader needs.
+func TestBudgetStopDoesNotDoubleReportTheStreamEnd(t *testing.T) {
+	h := &Host{cfg: Config{SessionTokenLimit: 10}}
+	s := &Session{host: h}
+	if _, over := s.charge(11); !over {
+		t.Fatal("ceiling not crossed")
+	}
+	if !s.endedByBudget(runwatchErrStreamEnded()) {
+		t.Fatal("the budget stop was reported as a harness failure")
+	}
+
+	// A stream that ends for its own reasons is still a failure worth
+	// reporting, ceiling or not.
+	other := &Session{host: h}
+	if other.endedByBudget(runwatchErrStreamEnded()) {
+		t.Fatal("a run that never hit the ceiling swallowed its stream end")
+	}
+	if s.endedByBudget(context.Canceled) {
+		t.Fatal("an unrelated error was treated as the budget stop")
+	}
+}
+
+func runwatchErrStreamEnded() error {
+	// Wrapped the way the run handle returns it, to prove the check is not
+	// string-based.
+	return fmt.Errorf("run: %w", runwatch.ErrStreamEnded)
 }

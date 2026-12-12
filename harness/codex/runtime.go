@@ -116,6 +116,14 @@ func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (har
 	if err := r.conn.Call(ctx, "thread/start", params, &res); err != nil {
 		return nil, err
 	}
+	// The response is authoritative about which model the thread runs: when the
+	// definition names none, Codex picks one, and system_init has to report what
+	// is actually running rather than an empty string (ADR-0014).
+	if m := modelFrom(res); m != "" {
+		r.mu.Lock()
+		r.model = m
+		r.mu.Unlock()
+	}
 	threadID := threadIDFrom(res)
 	if threadID == "" {
 		return nil, errNoThreadID
@@ -170,6 +178,17 @@ func threadIDFrom(res json.RawMessage) string {
 		return out.Thread.ID
 	}
 	return out.ID
+}
+
+// modelFrom reads ThreadStartResponse.model.
+func modelFrom(res json.RawMessage) string {
+	var out struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return ""
+	}
+	return out.Model
 }
 
 // handler routes wire callbacks into the runtime. Notifications are handled

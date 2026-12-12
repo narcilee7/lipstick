@@ -149,11 +149,16 @@ func TestTurnRun(t *testing.T) {
 	}
 	run := rr.run
 
+	// Frames are copied from a recorded 0.167 run. The item type field is
+	// `type`; an earlier version of this test used `itemType` and passed only
+	// because the parser made the same mistake, so every real item event was
+	// dropped in production and this test still went green.
 	srv.send(t, `{"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1"}}}`)
-	srv.send(t, `{"method":"item/started","params":{"item":{"id":"item_1","itemType":"commandExecution","command":"ls -la"}}}`)
+	srv.send(t, `{"method":"item/started","params":{"item":{"type":"commandExecution","id":"item_1","command":"/bin/zsh -lc 'ls -la'","cwd":"/w","status":"inProgress"}}}`)
 	srv.send(t, `{"method":"item/agentMessage/delta","params":{"itemId":"item_0","delta":"Let me look."}}`)
 	srv.send(t, `{"method":"item/commandExecution/outputDelta","params":{"itemId":"item_1","delta":"total 4\n"}}`)
-	srv.send(t, `{"method":"item/completed","params":{"item":{"id":"item_1","itemType":"commandExecution"}}}`)
+	srv.send(t, `{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"inputTokens":10,"outputTokens":2},"last":{"inputTokens":10,"outputTokens":2}}}}`)
+	srv.send(t, `{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"item_1","command":"/bin/zsh -lc 'ls -la'","status":"completed","aggregatedOutput":"total 4\n","exitCode":0}}}`)
 	srv.send(t, `{"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}`)
 
 	var types []protocol.EventType
@@ -169,6 +174,7 @@ func TestTurnRun(t *testing.T) {
 		protocol.EventToolCall,   // item/started
 		protocol.EventTextDelta,
 		protocol.EventProgress,
+		protocol.EventUsage,    // what makes `budget:` enforceable on Codex
 		protocol.EventToolCall, // item/completed (upsert by item id)
 		protocol.EventTurnCompleted,
 		// The settled event is session-level; the run stream ends at turn
@@ -481,5 +487,136 @@ func TestDecisionToWireUsesNativeAmendments(t *testing.T) {
 	none := decisionToWire(protocol.DecisionAllowSession, json.RawMessage(`{}`))
 	if none != "acceptForSession" {
 		t.Fatalf("no proposal = %v", none)
+	}
+}
+
+// The item variants that carry consequences. Recorded shapes, one per variant,
+// because the mapping is a switch on `type` and a missing branch is invisible
+// until a session log turns out to be empty (which is exactly how the
+// `itemType` typo survived).
+func TestItemVariantsBecomeToolCalls(t *testing.T) {
+	cases := []struct {
+		name   string
+		frame  string
+		want   string // tool name
+		status protocol.ToolCallStatus
+		result string
+		errMsg string
+	}{
+		{
+			name:   "commandExecution completed",
+			frame:  `{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c1","command":"ls","status":"completed","aggregatedOutput":"a.txt\n","exitCode":0}}}`,
+			want:   "bash",
+			status: protocol.ToolCallCompleted,
+			result: "a.txt\n",
+		},
+		{
+			name:   "commandExecution failed",
+			frame:  `{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c2","command":"false","status":"failed","aggregatedOutput":"boom\n","exitCode":1}}}`,
+			want:   "bash",
+			status: protocol.ToolCallFailed,
+			errMsg: "boom\n",
+		},
+		{
+			name:   "fileChange",
+			frame:  `{"method":"item/completed","params":{"item":{"type":"fileChange","id":"f1","status":"completed","changes":[{"path":"a.go","kind":"update"}]}}}`,
+			want:   "apply_patch",
+			status: protocol.ToolCallCompleted,
+		},
+		{
+			name:   "mcpToolCall keeps the connector prefix",
+			frame:  `{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"m1","server":"github","tool":"create_issue","status":"completed","arguments":{"title":"x"},"result":{"content":[{"type":"text","text":"#12 opened"}]}}}}`,
+			want:   "github__create_issue",
+			status: protocol.ToolCallCompleted,
+			result: "#12 opened",
+		},
+		{
+			name:   "mcpToolCall error",
+			frame:  `{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"m2","server":"github","tool":"list_issues","status":"failed","error":{"message":"401 unauthorized"}}}}`,
+			want:   "github__list_issues",
+			status: protocol.ToolCallFailed,
+			errMsg: "401 unauthorized",
+		},
+		{
+			name:   "webSearch",
+			frame:  `{"method":"item/started","params":{"item":{"type":"webSearch","id":"w1","query":"go generics"}}}`,
+			want:   "web_search",
+			status: protocol.ToolCallStarted,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var msg struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal([]byte(tc.frame), &msg); err != nil {
+				t.Fatal(err)
+			}
+			ev, ok := convertNotification(msg.Method, msg.Params)
+			if !ok {
+				t.Fatalf("%s was dropped", tc.name)
+			}
+			if ev.Type != protocol.EventToolCall {
+				t.Fatalf("type = %s", ev.Type)
+			}
+			p, ok := protocol.PayloadAs[protocol.ToolCallPayload](ev)
+			if !ok {
+				t.Fatalf("payload = %+v", ev.Payload)
+			}
+			if p.Name != tc.want || p.Status != tc.status {
+				t.Fatalf("payload = %+v, want name %q status %s", p, tc.want, tc.status)
+			}
+			if tc.result != "" && p.Result != tc.result {
+				t.Fatalf("result = %q, want %q", p.Result, tc.result)
+			}
+			if tc.errMsg != "" && p.Error != tc.errMsg {
+				t.Fatalf("error = %q, want %q", p.Error, tc.errMsg)
+			}
+			if ev.CausedBy != p.ToolCallID {
+				t.Fatalf("caused_by = %q, want the item id", ev.CausedBy)
+			}
+		})
+	}
+}
+
+// Items that are not actions must not become tool calls: a log that records
+// "the model thought about it" as a tool call is noise, not audit.
+func TestNonActionItemsAreNotToolCalls(t *testing.T) {
+	for _, frame := range []string{
+		`{"method":"item/completed","params":{"item":{"type":"userMessage","id":"u1","content":[]}}}`,
+		`{"method":"item/completed","params":{"item":{"type":"reasoning","id":"r1","content":["thinking"]}}}`,
+		`{"method":"item/started","params":{"item":{"type":"plan","id":"p1","text":"1. do it"}}}`,
+		`{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a1","text":"hi"}}}`,
+	} {
+		var msg struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(frame), &msg); err != nil {
+			t.Fatal(err)
+		}
+		if ev, ok := convertNotification(msg.Method, msg.Params); ok {
+			t.Fatalf("mapped a non-action item as %s: %s", ev.Type, frame)
+		}
+	}
+}
+
+// Usage frames are the budget's only input. A frame with no reported tokens
+// (the first one of a turn can be zero on some providers) must not be charged.
+func TestUsageOnlyWhenReported(t *testing.T) {
+	ev, ok := convertNotification("thread/tokenUsage/updated", json.RawMessage(
+		`{"tokenUsage":{"total":{"inputTokens":0,"outputTokens":0},"last":{"inputTokens":10502,"cachedInputTokens":189,"outputTokens":69}}}`))
+	if !ok {
+		t.Fatal("usage frame dropped")
+	}
+	p, _ := protocol.PayloadAs[protocol.UsagePayload](ev)
+	if p.InputTokens != 10502 || p.OutputTokens != 69 || p.CacheRead != 189 {
+		t.Fatalf("usage = %+v", p)
+	}
+
+	if _, ok := convertNotification("thread/tokenUsage/updated", json.RawMessage(
+		`{"tokenUsage":{"total":{"inputTokens":0,"outputTokens":0},"last":{"inputTokens":0,"outputTokens":0}}}`)); ok {
+		t.Fatal("invented a usage event from a zero report")
 	}
 }
