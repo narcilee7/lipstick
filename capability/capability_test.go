@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lipstick-dev/lipstick/capability"
@@ -120,6 +121,29 @@ func TestUnregisterSourceRevokesADefinition(t *testing.T) {
 		t.Fatalf("second revoke = %d, want 0", n)
 	}
 	reg.Unregister("does-not-exist")
+}
+
+func TestGuardRefusesBeforeTheHandler(t *testing.T) {
+	reg := capability.NewRegistry()
+	called := false
+	if err := reg.Register(capability.Tool{Name: "github__create"}, func(context.Context, json.RawMessage) (*capability.Result, error) {
+		called = true
+		return capability.Text("nope"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.SetGuard(func(_ context.Context, name string, _ json.RawMessage) error {
+		if name == "github__create" {
+			return errors.New("refused")
+		}
+		return nil
+	})
+	if _, err := reg.Call(context.Background(), "github__create", nil); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("call = %v, want refused", err)
+	}
+	if called {
+		t.Fatal("handler ran after the guard refused")
+	}
 }
 
 func TestResultHelpers(t *testing.T) {

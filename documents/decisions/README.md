@@ -45,6 +45,7 @@ lipstick 的架构决策记录。状态为 `accepted` 的决策对架构文档�
 | [0012](./0012-tool-plane.md) | 工具面闭环：环境 → 工具目录 → MCP ingress | accepted |
 | [0025](./0025-composition-core.md) | 组合核心提升为根包 `compose` | accepted |
 | [0027](./0027-policy-engine.md) | PolicyEngine：一个决策点，三种表面 | accepted |
+| [0038](./0038-connectors.md) | 连接器是定义里的身份：声明、注入、可点名的审批、审计与收回 | accepted |
 
 ## 环境与沙箱
 

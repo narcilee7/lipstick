@@ -47,7 +47,7 @@ type planeTransport struct {
 	Token        string
 }
 
-func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, transport planeTransport, extras ...delegateConfig) (*toolPlane, error) {
+func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, transport planeTransport, guard capability.Guard, extras ...delegateConfig) (*toolPlane, error) {
 	built := []environment.Environment{filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,
@@ -71,6 +71,7 @@ func startToolPlane(ctx context.Context, def agent.Definition, workspace, socket
 	}
 
 	reg := capability.NewRegistry()
+	reg.SetGuard(guard)
 	for _, extra := range extras {
 		if derr := registerDelegate(reg, extra); derr != nil {
 			return nil, derr

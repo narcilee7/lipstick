@@ -1,0 +1,97 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Connector is one system the agent is signed into.
+//
+// The name is the identity and the tool prefix: a server that exposes
+// "create_issue" is called "github__create_issue", which is the string an
+// approval rule can match. The secret is a credential-store name, never a
+// value. Tools arrive through an MCP server lipstick does not reimplement
+// (ADR-0038).
+type Connector struct {
+	// Name is unique on the definition and must not contain "__".
+	Name string `yaml:"name" json:"name"`
+	// Secret is the credential-store name whose value this connector injects.
+	// The definition must reference ${secret:<Secret>} in the MCP env or headers,
+	// so the injection site is visible and hashed, and the value is not.
+	Secret string `yaml:"secret" json:"secret"`
+	// MCP is the composed server. lipstick launches it and prefixes its tools.
+	MCP *MCPEnvironment `yaml:"mcp" json:"mcp"`
+}
+
+// validateConnectors checks identity, the required secret reference, and
+// collisions with environment tool prefixes (including the workspace "ws").
+func validateConnectors(connectors []Connector, envs []Environment) error {
+	taken := map[string]bool{"ws": true}
+	for _, e := range envs {
+		taken[e.EffectiveName()] = true
+	}
+	for i, c := range connectors {
+		if c.Name == "" {
+			return fmt.Errorf("connector #%d: name is required", i+1)
+		}
+		if containsSeparator(c.Name) {
+			return fmt.Errorf("connector %q: name must not contain \"__\" (it is a tool prefix)", c.Name)
+		}
+		if taken[c.Name] {
+			return fmt.Errorf("connector %q: tool prefix collides with another connector or environment", c.Name)
+		}
+		taken[c.Name] = true
+		if c.Secret == "" || strings.ContainsAny(c.Secret, "{}:$") {
+			return fmt.Errorf("connector %q: secret must be a credential name, not a reference or a value", c.Name)
+		}
+		if c.MCP == nil || (len(c.MCP.Command) == 0 && c.MCP.Endpoint == "") {
+			return fmt.Errorf("connector %q: mcp needs a command or endpoint", c.Name)
+		}
+		if !connectorInjects(c) {
+			return fmt.Errorf("connector %q: ${secret:%s} must appear in mcp env or headers", c.Name, c.Secret)
+		}
+	}
+	return nil
+}
+
+// connectorInjects reports whether the declared secret is actually placed
+// where the MCP server will see it. A connector that names a secret and then
+// never passes it is not signed in.
+func connectorInjects(c Connector) bool {
+	if c.MCP == nil {
+		return false
+	}
+	for _, v := range c.MCP.Env {
+		if valueReferences(v, c.Secret) {
+			return true
+		}
+	}
+	for _, v := range c.MCP.Headers {
+		if valueReferences(v, c.Secret) {
+			return true
+		}
+	}
+	return false
+}
+
+// valueReferences reports whether v contains an exact ${secret:name} reference.
+// A prefix of the name must not count: ${secret:github_app} is not ${secret:github}.
+func valueReferences(v, name string) bool {
+	const prefix = "${secret:"
+	rest := v
+	for {
+		i := strings.Index(rest, prefix)
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len(prefix):]
+		end := strings.IndexByte(rest, '}')
+		if end < 0 {
+			return false
+		}
+		if strings.TrimSpace(rest[:end]) == name {
+			return true
+		}
+		rest = rest[end+1:]
+	}
+}

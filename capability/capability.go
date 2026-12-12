@@ -82,11 +82,18 @@ type entry struct {
 	handler Handler
 }
 
+// Guard runs before a tool executes. A non-nil error refuses the call; the
+// registry does not interpret it. Composition uses this so a connector's
+// tools pass through the same approval broker as everything else, while a
+// tool with no guard keeps the previous behavior.
+type Guard func(ctx context.Context, name string, args json.RawMessage) error
+
 // Registry is the tool catalog. It is safe for concurrent use: tools are
 // registered while sessions are live.
 type Registry struct {
 	mu    sync.RWMutex
 	tools map[string]entry
+	guard Guard
 }
 
 // NewRegistry builds an empty catalog.
@@ -158,14 +165,32 @@ func (r *Registry) Get(name string) (Tool, bool) {
 	return e.tool, ok
 }
 
+// SetGuard installs the pre-call check. Nil clears it. A guard set while
+// calls are in flight applies to subsequent calls only.
+func (r *Registry) SetGuard(g Guard) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.guard = g
+	r.mu.Unlock()
+}
+
 // Call executes a tool. The registry type-asserts nothing and rewrites nothing:
-// arguments go to the handler exactly as they arrived.
+// arguments go to the handler exactly as they arrived. A guard that refuses
+// the call returns before the handler runs.
 func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) (*Result, error) {
 	r.mu.RLock()
 	e, ok := r.tools[name]
+	guard := r.guard
 	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownTool, name)
+	}
+	if guard != nil {
+		if err := guard(ctx, name, args); err != nil {
+			return nil, err
+		}
 	}
 	res, err := e.handler(ctx, args)
 	if err != nil {

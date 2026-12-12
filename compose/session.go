@@ -199,12 +199,16 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		return nil, err
 	}
 
+	// The tool plane starts before the host exists. Connector approvals publish
+	// onto the host bus, so the publisher is bound once the host is up and
+	// before the harness can call a tool.
+	pub := &eventPublisher{}
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
 	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, planeTransport{
 		HTTPListener: p.MCPListener,
 		Token:        p.MCPToken,
-	}, delegateConfig{
+	}, connectorGuard(p.Def, broker, pub, sessionID), delegateConfig{
 		Command:       opts.DelegateAgent,
 		Events:        eventLog,
 		ParentSession: sessionID,
@@ -226,6 +230,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		return nil, herr
 	}
 	closers = append(closers, func() error { return h.Close(context.Background()) })
+	pub.bind(h.Record)
+	events := h.Subscribe()
+	closers = append(closers, func() error { h.Unsubscribe(events); return nil })
 
 	spec := harness.SessionSpec{
 		WorkDir:         p.Workspace,
@@ -246,9 +253,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	if err != nil {
 		return nil, err
 	}
-
-	events := h.Subscribe()
-	closers = append(closers, func() error { h.Unsubscribe(events); return nil })
+	for _, c := range p.Def.Connectors {
+		h.Record(boundConnectorEvent(sessionID, c))
+	}
 
 	// An empty prompt opens an interactive session (TUI): the surface submits
 	// turns itself. A batch run keeps its first turn here.

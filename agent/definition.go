@@ -102,6 +102,10 @@ type Definition struct {
 	// Environments are additional capability sources (browser, SSH, MCP,
 	// computer use). The workspace itself is always available.
 	Environments []Environment `yaml:"environments,omitempty" json:"environments,omitempty"`
+	// Connectors are systems the agent is signed into. Each one names a
+	// secret and an MCP server; its tools join the same registry under the
+	// connector's name (ADR-0038).
+	Connectors []Connector `yaml:"connectors,omitempty" json:"connectors,omitempty"`
 
 	// Dir is where the definition was loaded from. Not serialized: it is
 	// provenance, and it is what resources/ and the binder read.
@@ -142,6 +146,9 @@ func (d Definition) Validate() error {
 		}
 	}
 	if err := ValidateEnvironments(d.Environments); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
+	if err := validateConnectors(d.Connectors, d.Environments); err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
 	if d.ApprovalPolicy != nil {
@@ -194,6 +201,11 @@ func (d Definition) Digest() string {
 	if len(d.Environments) > 0 {
 		if data, err := json.Marshal(d.Environments); err == nil {
 			fmt.Fprintf(h, "environments:%s\n", data)
+		}
+	}
+	if len(d.Connectors) > 0 {
+		if data, err := json.Marshal(d.Connectors); err == nil {
+			fmt.Fprintf(h, "connectors:%s\n", data)
 		}
 	}
 	if d.ApprovalPolicy != nil {

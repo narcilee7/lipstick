@@ -439,6 +439,16 @@ func (h *Host) Close(ctx context.Context) error {
 	}
 }
 
+// Record persists and fans out one event produced outside a harness turn.
+// Connector binding and connector-tool decisions use it so the same bus the
+// terminal, TUI and IM already read also carries those consequences.
+func (h *Host) Record(ev protocol.Event) {
+	if h == nil {
+		return
+	}
+	h.publish(ev)
+}
+
 // publish persists (durable only) then fans out. Persistence failure is
 // reported but never suppresses the event: losing a subscriber's view is worse
 // than a gap in the log, and the log itself tells the story.

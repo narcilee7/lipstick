@@ -66,9 +66,13 @@ func buildEnvironments(def agent.Definition, secrets credential.Store) ([]enviro
 			if err != nil {
 				return nil, fmt.Errorf("environment %q: %w", name, err)
 			}
+			headers, err := credential.ResolveMap(context.Background(), decl.MCP.Headers, secrets)
+			if err != nil {
+				return nil, fmt.Errorf("environment %q: %w", name, err)
+			}
 			out = append(out, toolsource.New(toolsource.Options{
 				Name:   name,
-				Source: mcpSource(name, decl.MCP, mcpEnv),
+				Source: mcpSource(name, decl.MCP, mcpEnv, headers),
 			}))
 
 		case agent.EnvComputer:
@@ -85,10 +89,14 @@ func buildEnvironments(def agent.Definition, secrets credential.Store) ([]enviro
 			return nil, fmt.Errorf("environment %q: unknown kind %q", name, decl.Kind)
 		}
 	}
-	return out, nil
+	connected, err := buildConnectors(def, secrets)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, connected...), nil
 }
 
-func mcpSource(name string, cfg *agent.MCPEnvironment, env map[string]string) environment.ToolSource {
+func mcpSource(name string, cfg *agent.MCPEnvironment, env, headers map[string]string) environment.ToolSource {
 	transport := cfg.Transport
 	if transport == "" {
 		transport = "stdio"
@@ -99,7 +107,7 @@ func mcpSource(name string, cfg *agent.MCPEnvironment, env map[string]string) en
 		Command:   cfg.Command,
 		Env:       env,
 		Endpoint:  cfg.Endpoint,
-		Headers:   cfg.Headers,
+		Headers:   headers,
 	}
 }
 

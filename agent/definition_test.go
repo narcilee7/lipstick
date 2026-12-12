@@ -312,3 +312,44 @@ func TestEnvironmentPlacementIsValidated(t *testing.T) {
 		t.Fatalf("environment = %+v", def.Environments[0])
 	}
 }
+
+func TestConnectorIsIdentityAndInjection(t *testing.T) {
+	body := `
+name: a
+harness: pi
+connectors:
+  - name: github
+    secret: github
+    mcp:
+      command: ["github-mcp"]
+      env:
+        GITHUB_TOKEN: ${secret:github}
+`
+	def, err := agentfile.Load(writeDef(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Connectors[0].Name != "github" || def.Connectors[0].Secret != "github" {
+		t.Fatalf("connector = %+v", def.Connectors[0])
+	}
+	swapped := strings.ReplaceAll(body, "secret: github", "secret: lab")
+	swapped = strings.ReplaceAll(swapped, "${secret:github}", "${secret:lab}")
+	other, err := agentfile.Load(writeDef(t, swapped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == other.Digest() {
+		t.Fatal("digest ignored which secret the connector is signed in with")
+	}
+
+	for _, bad := range []string{
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, secret: github, mcp: {command: [x]}}\n",
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, secret: ${secret:github}, mcp: {command: [x], env: {T: ${secret:github}}}}\n",
+		"name: a\nharness: pi\nconnectors:\n  - {name: git__hub, secret: github, mcp: {command: [x], env: {T: ${secret:github}}}}\n",
+		"name: a\nharness: pi\nenvironments:\n  - {kind: mcp, name: github, mcp: {command: [x]}}\nconnectors:\n  - {name: github, secret: github, mcp: {command: [y], env: {T: ${secret:github}}}}\n",
+	} {
+		if _, err := agentfile.Load(writeDef(t, bad)); err == nil {
+			t.Fatalf("accepted invalid connector:\n%s", bad)
+		}
+	}
+}

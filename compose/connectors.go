@@ -1,0 +1,187 @@
+package compose
+
+// Connectors are environments with an identity: a name, a required secret, and
+// an MCP server whose tools are prefixed by that name. The tool plane still
+// just opens whatever it is given. This file is the binding contract — declare,
+// resolve, inject — plus the guard that makes a connector action nameable by
+// the same approval rules as a shell command (ADR-0038).
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/capability"
+	"github.com/lipstick-dev/lipstick/credential"
+	"github.com/lipstick-dev/lipstick/environment"
+	"github.com/lipstick-dev/lipstick/environment/toolsource"
+	"github.com/lipstick-dev/lipstick/host"
+	"github.com/lipstick-dev/lipstick/policy"
+	"github.com/lipstick-dev/lipstick/protocol"
+)
+
+// eventPublisher is filled in once the host exists. The tool plane is started
+// before the host, but a connector tool cannot be called until a harness is
+// up, which is after the publisher is bound.
+type eventPublisher struct {
+	mu sync.Mutex
+	fn func(protocol.Event)
+}
+
+func (p *eventPublisher) bind(fn func(protocol.Event)) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.fn = fn
+	p.mu.Unlock()
+}
+
+func (p *eventPublisher) emit(ev protocol.Event) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	fn := p.fn
+	p.mu.Unlock()
+	if fn != nil {
+		fn(ev)
+	}
+}
+
+// buildConnectors turns connector declarations into MCP environments.
+//
+// The secret must already exist. Deleting it is how a connector is revoked:
+// the next session refuses to start rather than running unsigned. Env and
+// headers are expanded here, so the value reaches the server and nowhere
+// that gets written into the definition or the digest.
+func buildConnectors(def agent.Definition, secrets credential.Store) ([]environment.Environment, error) {
+	if len(def.Connectors) == 0 {
+		return nil, nil
+	}
+	out := make([]environment.Environment, 0, len(def.Connectors))
+	for _, c := range def.Connectors {
+		if secrets == nil {
+			return nil, fmt.Errorf("connector %q: secret %q requires a credential store", c.Name, c.Secret)
+		}
+		if _, err := secrets.Get(context.Background(), c.Secret); err != nil {
+			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
+		}
+		env, err := credential.ResolveMap(context.Background(), c.MCP.Env, secrets)
+		if err != nil {
+			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
+		}
+		headers, err := credential.ResolveMap(context.Background(), c.MCP.Headers, secrets)
+		if err != nil {
+			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
+		}
+		cfg := *c.MCP
+		out = append(out, toolsource.New(toolsource.Options{
+			Name:   c.Name,
+			Source: mcpSource(c.Name, &cfg, env, headers),
+		}))
+	}
+	return out, nil
+}
+
+// connectorGuard refuses connector tool calls the policy does not allow.
+//
+// The title is the tool name (github__create_issue), so an approval_policy
+// prefix of "github__" names that system's consequences. Tools that are not
+// from a declared connector are left alone: workspace and browser tools keep
+// the path they already had.
+func connectorGuard(def agent.Definition, broker *host.Broker, pub *eventPublisher, sessionID string) capability.Guard {
+	if len(def.Connectors) == 0 {
+		return nil
+	}
+	names := make(map[string]bool, len(def.Connectors))
+	for _, c := range def.Connectors {
+		names[c.Name] = true
+	}
+	decide := connectorDecider(def, broker, pub, sessionID)
+	var n atomic.Uint64
+	return func(ctx context.Context, tool string, _ json.RawMessage) error {
+		prefix, _, ok := strings.Cut(tool, "__")
+		if !ok || !names[prefix] {
+			return nil
+		}
+		id := fmt.Sprintf("conn-%d", n.Add(1))
+		decision := decide(ctx, protocol.ApprovalRequestPayload{
+			ApprovalID: id,
+			Kind:       protocol.ApprovalToolCall,
+			Title:      tool,
+		})
+		if decisionAllowed(decision) {
+			pub.emit(connectorAudit(sessionID, "ok", tool+" "+string(decision)))
+			return nil
+		}
+		if decision == "" {
+			decision = protocol.DecisionDeny
+		}
+		pub.emit(connectorAudit(sessionID, "denied", tool+" "+string(decision)))
+		return fmt.Errorf("connector %s: %s refused (%s)", prefix, tool, decision)
+	}
+}
+
+func connectorDecider(def agent.Definition, broker *host.Broker, pub *eventPublisher, sessionID string) approvalHandler {
+	mode, rules := approvalPosture(def)
+	engine := policy.New(mode, rules)
+	engine.Escalate = func(ctx context.Context, req policy.Request) protocol.ApprovalDecision {
+		payload := approvalPayload(req)
+		pub.emit(protocol.Event{
+			Type:      protocol.EventApprovalRequest,
+			SessionID: sessionID,
+			Payload:   payload,
+		})
+		decision := broker.Handler(ctx, payload)
+		pub.emit(protocol.Event{
+			Type:      protocol.EventApprovalResolved,
+			SessionID: sessionID,
+			Payload: protocol.ApprovalResolvedPayload{
+				ApprovalID: payload.ApprovalID,
+				Decision:   decision,
+			},
+		})
+		return decision
+	}
+	return decideWith(engine)
+}
+
+func connectorAudit(sessionID, outcome, detail string) protocol.Event {
+	return protocol.Event{
+		Type:      protocol.EventAudit,
+		SessionID: sessionID,
+		Payload: protocol.AuditPayload{
+			Kind:    "connector",
+			Outcome: outcome,
+			Detail:  detail,
+		},
+	}
+}
+
+func decisionAllowed(d protocol.ApprovalDecision) bool {
+	switch d {
+	case protocol.DecisionAllow, protocol.DecisionAllowOnce, protocol.DecisionAllowSession:
+		return true
+	default:
+		return false
+	}
+}
+
+// boundConnectorEvent is the session-start record: which systems were signed
+// in, and which secret name (never the value) each one uses.
+func boundConnectorEvent(sessionID string, c agent.Connector) protocol.Event {
+	return protocol.Event{
+		Type:      protocol.EventAudit,
+		SessionID: sessionID,
+		Payload: protocol.AuditPayload{
+			Kind:    "connector",
+			Outcome: "bound",
+			Detail:  c.Name + " secret=" + c.Secret,
+		},
+	}
+}
