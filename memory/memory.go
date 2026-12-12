@@ -12,13 +12,22 @@
 // back into the durable store at session settle. No protocol injection is
 // involved, which is the whole point of "files are memory".
 //
+// A sidecar ledger (memory/.ledger/events.jsonl) records stable IDs,
+// provenance, revisions, digests, validity and status. The markdown files are
+// projections of that ledger, not a second source of truth. Curate and Dream
+// create new revisions instead of destroying history; Capture records edits as
+// new records with supersedes/derived_from lineage. Forget, Withhold and
+// Incognito are first-class controls, and SearchOptions.At resolves memory at a
+// point in time rather than only "now".
+//
 // Security is part of the contract, not an add-on:
 //
 //   - every write goes through an Authorizer (the PolicyEngine seam);
 //   - external content (mail, web) is written to a quarantine directory and is
 //     excluded from injection and search unless explicitly requested;
 //   - files are 0600, directories 0700, and writes are atomic renames;
-//   - Erase cascades through curated, daily and quarantine files.
+//   - Forget redacts content, Purge hard-deletes, Erase cascades through the
+//     whole scope, and Capture cannot resurrect forgotten or withheld records.
 //
 // The package deliberately ships no embeddings or vector index. The research
 // is unambiguous that simple retrieval plus curated files is competitive, so
@@ -101,9 +110,9 @@ const (
 // memory layer (a URL, message id, channel handle) and is useful for audit and
 // for tracing a poisoned entry back to its source.
 type Provenance struct {
-	Source string
-	Ref    string
-	Trust  Trust
+	Source string `json:"source"`
+	Ref    string `json:"ref,omitempty"`
+	Trust  Trust  `json:"trust"`
 }
 
 // normalize fills the zero value with the safe local default. External content
@@ -153,6 +162,11 @@ const (
 	OpSync             WriteOp = "sync" // capture from a workspace
 	OpDream            WriteOp = "dream"
 	OpErase            WriteOp = "erase"
+	OpForget           WriteOp = "forget"
+	OpWithhold         WriteOp = "withhold"
+	OpRelease          WriteOp = "release"
+	OpPurge            WriteOp = "purge"
+	OpRollback         WriteOp = "rollback"
 )
 
 // WriteRequest is what an Authorizer sees before a memory mutation. Content is
@@ -160,7 +174,8 @@ const (
 // wants to remember instead of judging an opaque intent.
 type WriteRequest struct {
 	Op         WriteOp
-	Path       string // logical path, slash-separated, relative to the store
+	Path       string   // logical path, slash-separated, relative to the store
+	IDs        []string // records selected by a control operation, when known
 	Content    []byte
 	Provenance Provenance
 }
@@ -199,6 +214,9 @@ type Store struct {
 	// mu serializes durable mutations so concurrent daily appends cannot
 	// lose each other via read-modify-write.
 	mu sync.Mutex
+
+	incogMu   sync.RWMutex
+	incognito map[string]bool
 }
 
 // Open prepares a durable memory directory and returns its Store. The
@@ -223,9 +241,14 @@ func Open(root string, opts ...Option) (*Store, error) {
 	if err := os.Chmod(resolved, DirMode); err != nil {
 		return nil, fmt.Errorf("memory: secure root: %w", err)
 	}
-	s := &Store{root: resolved}
+	s := &Store{root: resolved, incognito: make(map[string]bool)}
 	for _, opt := range opts {
 		opt(s)
+	}
+	// v0 stores (markdown only) are imported once so the first ledger write
+	// cannot overwrite entries that predate the ledger.
+	if err := s.importLegacy(); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -237,6 +260,9 @@ func (s *Store) Root() string { return s.root }
 // (untrusted) entries go to the quarantine log instead, where injection and
 // search do not see them by default.
 func (s *Store) AppendDaily(ctx context.Context, e Entry) (string, error) {
+	if err := s.checkIncognito(ctx); err != nil {
+		return "", err
+	}
 	text := strings.TrimRight(e.Text, "\n")
 	if strings.TrimSpace(text) == "" {
 		return "", ErrEmptyEntry
@@ -253,20 +279,38 @@ func (s *Store) AppendDaily(ctx context.Context, e Entry) (string, error) {
 		rel = quarantinePath(at)
 		op = OpAppendQuarantine
 	}
-	block := formatEntry(at, prov, text)
+	record := Record{
+		ID:        newRecordID(),
+		Kind:      KindDaily,
+		Path:      rel,
+		Text:      text,
+		CreatedAt: at,
+		ValidFrom: at,
+		Status:    StatusActive,
+		Source:    prov,
+		Revision:  1,
+		Digest:    digestOf(text),
+		SessionID: SessionID(ctx),
+	}
+	block := []byte(formatRecordEntry(record))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.authorize(ctx, WriteRequest{Op: op, Path: rel, Content: []byte(block), Provenance: prov}); err != nil {
+	if err := s.authorize(ctx, WriteRequest{Op: op, Path: rel, Content: block, Provenance: prov}); err != nil {
 		return "", err
 	}
-	existing, err := s.read(rel)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	l, err := s.loadLedger()
+	if err != nil {
 		return "", err
 	}
-	data := append(existing, block...) //nolint:gocritic // append to a fresh slice from read
-	if len(data) > MaxFileBytes {
-		return "", fmt.Errorf("%w: %s", ErrTooLarge, rel)
+	l.events = append(l.events, ledgerEvent{Op: opPut, At: at, Record: &record})
+	l.fold()
+	data, err := buildDailyView(l, rel)
+	if err != nil {
+		return "", err
+	}
+	if err := s.saveLedger(l); err != nil {
+		return "", err
 	}
 	if err := atomicWrite(s.root, rel, data); err != nil {
 		return "", fmt.Errorf("memory: append %s: %w", rel, err)
@@ -275,8 +319,12 @@ func (s *Store) AppendDaily(ctx context.Context, e Entry) (string, error) {
 }
 
 // Curate replaces MEMORY.md. It is the only way to rewrite the curated layer;
-// the agent-facing tool has the same path through the Authorizer.
+// the agent-facing tool has the same path through the Authorizer. Each call
+// creates a new revision linked to its predecessor; history is never destroyed.
 func (s *Store) Curate(ctx context.Context, content []byte, p Provenance) error {
+	if err := s.checkIncognito(ctx); err != nil {
+		return err
+	}
 	prov := p.normalize()
 	data := normalizeDocument(content)
 	if len(data) > MaxFileBytes {
@@ -284,18 +332,43 @@ func (s *Store) Curate(ctx context.Context, content []byte, p Provenance) error 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, _, statErr := lstatSafe(s.root, CuratedFile); statErr != nil && !errors.Is(statErr, ErrNotFound) {
+		return statErr
+	}
+	l, err := s.loadLedger()
+	if err != nil {
+		return err
+	}
+	current, hasCurrent := latestCurated(l, time.Time{}, false)
+	if hasCurrent && bytes.Equal([]byte(current.Text), data) {
+		return nil
+	}
+	now := time.Now()
+	rec := Record{
+		ID:        newRecordID(),
+		Kind:      KindCurated,
+		Path:      CuratedFile,
+		Text:      string(data),
+		CreatedAt: now,
+		ValidFrom: now,
+		Status:    StatusActive,
+		Source:    prov,
+		Revision:  nextCuratedRevision(l),
+		Digest:    digestOf(string(data)),
+		SessionID: SessionID(ctx),
+	}
+	if hasCurrent {
+		rec.Supersedes = []string{current.ID}
+		rec.DerivedFrom = []string{current.ID}
+		l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: current.ID, Status: StatusSuperseded, ValidUntil: &now})
+	}
 	if err := s.authorize(ctx, WriteRequest{Op: OpCurate, Path: CuratedFile, Content: data, Provenance: prov}); err != nil {
 		return err
 	}
-	if existing, err := s.read(CuratedFile); err == nil && bytes.Equal(existing, data) {
-		return nil
-	} else if err != nil && !errors.Is(err, ErrNotFound) {
+	if err := s.appendRecord(l, rec); err != nil {
 		return err
 	}
-	if err := atomicWrite(s.root, CuratedFile, data); err != nil {
-		return fmt.Errorf("memory: curate: %w", err)
-	}
-	return nil
+	return s.rebuildCuratedView(l)
 }
 
 // Flush records a host-generated summary of a turn or a compaction. It exists
@@ -454,17 +527,6 @@ func parseDatedFile(name string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return t, true
-}
-
-func formatEntry(at time.Time, p Provenance, text string) string {
-	meta := at.Format("15:04:05") + " · " + p.Source
-	if p.Ref != "" {
-		meta += " · " + p.Ref
-	}
-	if p.Trust == Untrusted {
-		meta += " · UNTRUSTED"
-	}
-	return "### " + meta + "\n" + text + "\n\n"
 }
 
 func normalizeDocument(content []byte) []byte {

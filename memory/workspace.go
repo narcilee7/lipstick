@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 )
 
 // Materialize copies the durable memory scope into a session workspace. This
@@ -23,6 +26,17 @@ func (s *Store) Materialize(ctx context.Context, workspace string) error {
 	if err != nil {
 		return err
 	}
+	l, err := s.loadLedger()
+	if err != nil {
+		return err
+	}
+	if len(l.records) > 0 {
+		if matErr := s.materializeLedger(ctx, dst, l); matErr != nil {
+			return matErr
+		}
+		return mkdirAllSafe(dst, DailyDir)
+	}
+
 	docs, err := s.documents(false)
 	if err != nil {
 		return err
@@ -51,6 +65,50 @@ func (s *Store) Materialize(ctx context.Context, workspace string) error {
 	return nil
 }
 
+func (s *Store) materializeLedger(ctx context.Context, dst string, l *ledger) error {
+	curated := []byte{}
+	if r, ok := latestCurated(l, time.Time{}, false); ok {
+		curated = []byte(r.Text)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := atomicWrite(dst, CuratedFile, curated); err != nil {
+		return fmt.Errorf("memory: materialize %s: %w", CuratedFile, err)
+	}
+	paths := make(map[string]struct{})
+	for _, r := range l.records {
+		if r.Kind == KindDaily && strings.HasPrefix(r.Path, DailyDir+"/") {
+			paths[r.Path] = struct{}{}
+		}
+	}
+	ordered := make([]string, 0, len(paths))
+	for p := range paths {
+		ordered = append(ordered, p)
+	}
+	sort.Strings(ordered)
+	for _, rel := range ordered {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := buildDailyView(l, rel)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		if len(data) == 0 {
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("memory: remove stale %s: %w", rel, err)
+			}
+			continue
+		}
+		if err := atomicWrite(dst, rel, data); err != nil {
+			return fmt.Errorf("memory: materialize %s: %w", rel, err)
+		}
+	}
+	return nil
+}
+
 // CaptureResult reports what a session wrote back. Unchanged files are listed
 // separately so a host can log a meaningful audit trail instead of "sync ran".
 type CaptureResult struct {
@@ -66,6 +124,9 @@ func (s *Store) Capture(ctx context.Context, workspace string) (CaptureResult, e
 	if err := ctx.Err(); err != nil {
 		return CaptureResult{}, err
 	}
+	if err := s.checkIncognito(ctx); err != nil {
+		return CaptureResult{}, err
+	}
 	src, err := workspaceRoot(workspace, false)
 	if err != nil {
 		return CaptureResult{}, err
@@ -75,31 +136,172 @@ func (s *Store) Capture(ctx context.Context, workspace string) (CaptureResult, e
 		return CaptureResult{}, err
 	}
 
-	var result CaptureResult
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	l, err := s.loadLedger()
+	if err != nil {
+		return CaptureResult{}, err
+	}
+	now := time.Now()
+	prov := Provenance{Source: SourceAgent, Ref: "workspace", Trust: Trusted}
+	states := make(map[string]bool) // true = written, false = unchanged
+	changed := false
+
 	for _, d := range docs {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return CaptureResult{}, err
 		}
-		prov := Provenance{Source: SourceAgent, Ref: "workspace", Trust: Trusted}
-		if err := s.authorize(ctx, WriteRequest{Op: OpSync, Path: d.path, Content: d.content, Provenance: prov}); err != nil {
-			return result, err
+		switch d.path {
+		case CuratedFile:
+			content := normalizeDocument(d.content)
+			if newest, ok := newestCurated(l); ok && (newest.Status == StatusForgotten || newest.Status == StatusWithheld) {
+				// A stale workspace copy must not resurrect content the
+				// user explicitly forgot or withheld.
+				states[d.path] = false
+				continue
+			}
+			current, hasCurrent := latestCurated(l, time.Time{}, false)
+			if hasCurrent && bytes.Equal([]byte(current.Text), content) {
+				states[d.path] = false
+				continue
+			}
+			if !hasCurrent && len(content) == 0 {
+				states[d.path] = false
+				continue
+			}
+			if err := s.authorize(ctx, WriteRequest{Op: OpSync, Path: d.path, Content: content, Provenance: prov}); err != nil {
+				return CaptureResult{}, err
+			}
+			rec := Record{
+				ID:        newRecordID(),
+				Kind:      KindCurated,
+				Path:      CuratedFile,
+				Text:      string(content),
+				CreatedAt: now,
+				ValidFrom: now,
+				Status:    StatusActive,
+				Source:    prov,
+				Revision:  nextCuratedRevision(l),
+				Digest:    digestOf(string(content)),
+				SessionID: SessionID(ctx),
+			}
+			if hasCurrent {
+				rec.Supersedes = []string{current.ID}
+				rec.DerivedFrom = []string{current.ID}
+				l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: current.ID, Status: StatusSuperseded, ValidUntil: &now})
+			}
+			l.events = append(l.events, ledgerEvent{Op: opPut, At: now, Record: &rec})
+			l.fold()
+			states[d.path] = true
+			changed = true
+		default:
+			entries := parseDailyEntries(d.content)
+			if len(entries) == 0 {
+				raw := strings.TrimSpace(string(d.content))
+				if raw == "" {
+					states[d.path] = false
+					continue
+				}
+				entries = []parsedEntry{{Text: raw}}
+			}
+			pathChanged := false
+			for _, ent := range entries {
+				text := strings.TrimRight(ent.Text, "\n")
+				if strings.TrimSpace(text) == "" {
+					continue
+				}
+				var existing *Record
+				if ent.ID != "" {
+					if r, ok := l.records[ent.ID]; ok && r.Path == d.path {
+						existing = &r
+					}
+				}
+				if existing != nil {
+					switch existing.Status {
+					case StatusForgotten, StatusWithheld:
+						// Control wins over a stale workspace copy.
+						continue
+					}
+				}
+				if existing != nil && existing.Text == text {
+					continue
+				}
+				if existing == nil && textExists(l, d.path, text) {
+					continue
+				}
+				if err := s.authorize(ctx, WriteRequest{Op: OpSync, Path: d.path, Content: []byte(text), Provenance: prov}); err != nil {
+					return CaptureResult{}, err
+				}
+				validFrom := now
+				if existing == nil {
+					if t := dailyPathTime(d.path); !t.IsZero() {
+						validFrom = t
+					}
+				}
+				rec := Record{
+					ID:        newRecordID(),
+					Kind:      KindDaily,
+					Path:      d.path,
+					Text:      text,
+					CreatedAt: now,
+					ValidFrom: validFrom,
+					Status:    StatusActive,
+					Source:    prov,
+					Revision:  1,
+					Digest:    digestOf(text),
+					SessionID: SessionID(ctx),
+				}
+				if existing != nil {
+					rec.Supersedes = []string{existing.ID}
+					rec.DerivedFrom = []string{existing.ID}
+					rec.Revision = existing.Revision + 1
+				}
+				l.events = append(l.events, ledgerEvent{Op: opPut, At: now, Record: &rec})
+				if existing != nil {
+					l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: existing.ID, Status: StatusSuperseded, ValidUntil: &now})
+				}
+				l.fold()
+				pathChanged = true
+				changed = true
+			}
+			if pathChanged {
+				states[d.path] = true
+			} else if _, ok := states[d.path]; !ok {
+				states[d.path] = false
+			}
 		}
-		existing, err := s.read(d.path)
-		switch {
-		case err == nil && bytes.Equal(existing, d.content):
+	}
+
+	if changed {
+		if err := validateLedgerViews(l); err != nil {
+			return CaptureResult{}, err
+		}
+		if err := s.saveLedger(l); err != nil {
+			return CaptureResult{}, err
+		}
+		if err := s.rebuildViews(l); err != nil {
+			return CaptureResult{}, err
+		}
+	}
+
+	var result CaptureResult
+	for _, d := range docs {
+		if states[d.path] {
+			result.Written = append(result.Written, d.path)
+		} else {
 			result.Unchanged = append(result.Unchanged, d.path)
-			continue
-		case err != nil && !errors.Is(err, ErrNotFound):
-			return result, err
 		}
-		if err := atomicWrite(s.root, d.path, d.content); err != nil {
-			return result, fmt.Errorf("memory: capture %s: %w", d.path, err)
-		}
-		result.Written = append(result.Written, d.path)
 	}
 	return result, nil
+}
+
+func textExists(l *ledger, rel, text string) bool {
+	for _, r := range l.records {
+		if r.Kind == KindDaily && r.Path == rel && r.Text == text {
+			return true
+		}
+	}
+	return false
 }
 
 func workspaceRoot(workspace string, create bool) (string, error) {

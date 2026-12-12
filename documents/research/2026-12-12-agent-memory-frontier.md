@@ -1,7 +1,7 @@
 # Agent Memory 2026 前沿补充：写路径、时序、控制与修复
 
 调研日期：2026-12-12
-状态：补充调研，不替代 [2026-12-12-agent-memory.md](./2026-12-12-agent-memory.md)
+状态：补充调研；P0 已落地在 [`memory/`](../../memory/)（ledger/revision、稳定 ID、Forget/Withhold/Incognito、时间点检索）
 关联：[memory v0 实现](../../memory/)；架构 v2 §10。
 
 ## 1. 为什么补这一篇
@@ -126,20 +126,21 @@ Rollback(ctx, revision) error
 
 ## 6. 分期
 
-**P0（保持现有 API 兼容）**
+**P0（已落地，保持现有 API 兼容）**
 
-1. 每次 `Curate` / `Dream` / `Capture` 写 revision + digest，保留历史；
-2. daily entry 增加稳定 ID、provenance、status；
-3. `Forget` / `Withhold` / `Incognito`；
-4. `SearchOptions.At` / `IncludeSuperseded`；
-5. 补 control / poison / revision 测试。
+- `memory/.ledger/events.jsonl` append-only ledger：稳定 ID、provenance、revision、digest、valid_from/valid_until、status、supersedes/derived_from；
+- `MEMORY.md` / daily 文件改为 ledger 的投影视图，`Curate` / `Dream` / `Capture` 不再破坏历史；
+- `Forget`（redact + 从视图移除）、`Purge`（硬删）、`Withhold` / `Release`、`RollbackCurated`、`History` / `Record` / `HistoryForPath`；
+- `Incognito`（session-scoped，`WithSession` 传入）；
+- `SearchOptions.At` / `IncludeSuperseded`，`InjectionOptions.At`；
+- `Forget` / `Withhold` / `Purge` / `Release` / `Rollback` 全部经过 Authorizer；
+- 测试覆盖 revision、rollback、redaction、group forget、withhold/release、incognito、capture 不复活已删除内容、时序 supersede。
 
 **P1**
 
-1. ledger + markdown view 投影；
-2. summary + facts 两层（Dreaming 产出）；
-3. FTS5/BM25；recency 排序；
-4. 评测集与 report。
+1. summary + facts 两层（Dreaming 产出）；
+2. FTS5/BM25；recency 排序；
+3. 评测集与 report。
 
 **P2**
 

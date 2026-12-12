@@ -341,6 +341,9 @@ func TestInjectionWindowAndBudget(t *testing.T) {
 	if strings.Contains(inj.Text, "day-10") {
 		t.Fatalf("injection included an older day:\n%s", inj.Text)
 	}
+	if strings.Contains(inj.Text, "<!-- mem-id:") {
+		t.Fatalf("injection leaked ledger IDs:\n%s", inj.Text)
+	}
 	wantFiles := []string{memory.CuratedFile, "memory/2026-12-11.md", "memory/2026-12-12.md"}
 	if len(inj.Files) != len(wantFiles) {
 		t.Fatalf("files = %v, want %v", inj.Files, wantFiles)
@@ -742,6 +745,542 @@ func TestMemoryToolsRespectPolicy(t *testing.T) {
 	}
 	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("policy-denied tool write persisted: %v", err)
+	}
+}
+
+func TestLegacyImportPreserved(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "scope")
+	if err := os.MkdirAll(filepath.Join(root, "memory"), memory.DirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, memory.CuratedFile), []byte("# Memory\n- legacy curated\n"), memory.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	legacyDaily := "### 09:00:00 · user · legacy\nlegacy daily fact\n\n"
+	if err := os.WriteFile(filepath.Join(root, "memory", "2026-12-12.md"), []byte(legacyDaily), memory.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	s, err := memory.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("legacy history = %+v, want 2 records", history)
+	}
+	if _, err := s.AppendDaily(context.Background(), memory.Entry{At: fixedTime(), Text: "new fact"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := s.ReadFile(context.Background(), "memory/2026-12-12.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "legacy daily fact") || !strings.Contains(string(data), "new fact") {
+		t.Fatalf("legacy daily was lost: %s", data)
+	}
+	curated, err := s.ReadCurated(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(curated), "legacy curated") {
+		t.Fatalf("legacy curated was lost: %s", curated)
+	}
+}
+
+func TestCuratedRevisionHistoryAndRollback(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	if err := s.Curate(ctx, []byte("# Memory\n- v1"), memory.Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Curate(ctx, []byte("# Memory\n- v1"), memory.Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("identical curate created a revision: %+v", history)
+	}
+	if history[0].Revision != 1 || history[0].Digest == "" || history[0].Status != memory.StatusActive {
+		t.Fatalf("first revision = %+v", history[0])
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	if err := s.Curate(ctx, []byte("# Memory\n- v2"), memory.Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	history, err = s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history = %d, want 2", len(history))
+	}
+	v1, v2 := history[0], history[1]
+	if v1.Status != memory.StatusSuperseded {
+		t.Fatalf("v1 status = %s, want superseded", v1.Status)
+	}
+	if v2.Revision != 2 || len(v2.Supersedes) != 1 || v2.Supersedes[0] != v1.ID || v2.Digest == v1.Digest {
+		t.Fatalf("v2 = %+v, v1 = %+v", v2, v1)
+	}
+	curated, err := s.ReadCurated(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(curated), "v2") {
+		t.Fatalf("curated = %s", curated)
+	}
+
+	if err := s.RollbackCurated(ctx, v1.ID); err != nil {
+		t.Fatal(err)
+	}
+	history, err = s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 3 {
+		t.Fatalf("history after rollback = %d, want 3", len(history))
+	}
+	rolled := history[2]
+	if rolled.Revision != 3 || len(rolled.DerivedFrom) != 1 || rolled.DerivedFrom[0] != v1.ID {
+		t.Fatalf("rollback record = %+v", rolled)
+	}
+	curated, err = s.ReadCurated(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(curated), "v1") {
+		t.Fatalf("rollback curated = %s", curated)
+	}
+}
+
+func TestForgetRedactsAndRemovesViews(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	at := fixedTime()
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: at, Text: "secret fact"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: at, Text: "public fact"}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history = %d, want 2", len(history))
+	}
+	var secretID string
+	for _, r := range history {
+		if strings.Contains(r.Text, "secret") {
+			secretID = r.ID
+		}
+	}
+	if secretID == "" {
+		t.Fatal("secret record not found")
+	}
+	n, err := s.Forget(ctx, memory.Filter{IDs: []string{secretID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("forgot %d records, want 1", n)
+	}
+	data, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "secret") || !strings.Contains(string(data), "public") {
+		t.Fatalf("view after forget = %s", data)
+	}
+	hits, err := s.Search(ctx, "secret", memory.SearchOptions{IncludeSuperseded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("forgotten text still searchable: %+v", hits)
+	}
+	rec, err := s.Record(ctx, secretID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != memory.StatusForgotten || rec.Text != "" {
+		t.Fatalf("forgotten record = %+v", rec)
+	}
+	ledger, err := os.ReadFile(filepath.Join(s.Root(), "memory", ".ledger", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(ledger), "secret fact") {
+		t.Fatal("forget left redacted text in the ledger")
+	}
+	if _, err := s.Purge(ctx, memory.Filter{IDs: []string{secretID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Record(ctx, secretID); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("purged record lookup = %v, want ErrNotFound", err)
+	}
+}
+
+func TestForgetByContentRedactsGroup(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	for _, text := range []string{"poison alpha", "benign fact", "poison beta"} {
+		if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := s.Forget(ctx, memory.Filter{Contains: "poison"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("forgot %d, want 2", n)
+	}
+	data, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "poison") || !strings.Contains(string(data), "benign") {
+		t.Fatalf("view after group forget = %s", data)
+	}
+}
+
+func TestWithholdRelease(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "private fact"}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := history[0].ID
+	if _, err := s.Withhold(ctx, memory.Filter{IDs: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("withheld view = %v, want ErrNotFound", err)
+	}
+	hits, err := s.Search(ctx, "private", memory.SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("withheld text searchable: %+v", hits)
+	}
+	ws := t.TempDir()
+	if err := s.Materialize(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "memory", "2026-12-12.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("withheld record materialized: %v", err)
+	}
+	inj, err := s.Injection(ctx, memory.InjectionOptions{Now: fixedTime()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(inj.Text, "private fact") {
+		t.Fatalf("withheld text injected: %s", inj.Text)
+	}
+	if _, err := s.Release(ctx, memory.Filter{IDs: []string{id}}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = s.Search(ctx, "private", memory.SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("released search = %+v", hits)
+	}
+}
+
+func TestIncognitoRefusesWrites(t *testing.T) {
+	ctx := memory.WithSession(context.Background(), "s1")
+	s := openStore(t)
+	s.SetIncognito("s1", true)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "nope"}); !errors.Is(err, memory.ErrIncognito) {
+		t.Fatalf("incognito append = %v, want ErrIncognito", err)
+	}
+	if err := s.Curate(ctx, []byte("nope"), memory.Provenance{}); !errors.Is(err, memory.ErrIncognito) {
+		t.Fatalf("incognito curate = %v, want ErrIncognito", err)
+	}
+	ws := t.TempDir()
+	if _, err := s.Capture(ctx, ws); !errors.Is(err, memory.ErrIncognito) {
+		t.Fatalf("incognito capture = %v, want ErrIncognito", err)
+	}
+	d := &fakeDreamer{out: []byte("# Memory\n")}
+	if _, err := s.Dream(ctx, d, memory.DreamOptions{}); !errors.Is(err, memory.ErrIncognito) {
+		t.Fatalf("incognito dream = %v, want ErrIncognito", err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("incognito wrote records: %+v", history)
+	}
+
+	// Incognito is per-session; another session can still write.
+	other := memory.WithSession(context.Background(), "s2")
+	if _, err := s.AppendDaily(other, memory.Entry{At: fixedTime(), Text: "allowed"}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetIncognito("s1", false)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "allowed too"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCapturePreservesHistoryAndSupersede(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "version one"}); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := s.Materialize(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ws, "memory", "2026-12-12.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(data), "version one", "version two", 1)
+	if err := os.WriteFile(path, []byte(updated), memory.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Capture(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+
+	history, err := s.HistoryForPath(ctx, "memory/2026-12-12.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history = %+v, want 2 records", history)
+	}
+	var old, latest memory.Record
+	for _, r := range history {
+		switch {
+		case strings.Contains(r.Text, "version one"):
+			old = r
+		case strings.Contains(r.Text, "version two"):
+			latest = r
+		}
+	}
+	if old.ID == "" || latest.ID == "" {
+		t.Fatalf("history records = %+v", history)
+	}
+	if old.Status != memory.StatusSuperseded {
+		t.Fatalf("old status = %s, want superseded", old.Status)
+	}
+	if latest.Status != memory.StatusActive || len(latest.Supersedes) != 1 || latest.Supersedes[0] != old.ID {
+		t.Fatalf("latest = %+v", latest)
+	}
+	curated, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(curated), "version one") || !strings.Contains(string(curated), "version two") {
+		t.Fatalf("captured view = %s", curated)
+	}
+
+	currentHits, err := s.Search(ctx, "version", memory.SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(currentHits) != 1 || !strings.Contains(currentHits[0].Text, "version two") {
+		t.Fatalf("current search = %+v", currentHits)
+	}
+	historyHits, err := s.Search(ctx, "version", memory.SearchOptions{IncludeSuperseded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(historyHits) != 2 {
+		t.Fatalf("history search = %+v, want 2 hits", historyHits)
+	}
+}
+
+func TestSupersedeSetsValidUntil(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	at := time.Now().Add(-time.Hour)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: at, Text: "old value"}); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := s.Materialize(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ws, "memory", at.Format("2006-01-02")+".md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "old value", "new value", 1)), memory.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Capture(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range history {
+		if strings.Contains(r.Text, "old value") && r.ValidUntil == nil {
+			t.Fatalf("superseded record has no ValidUntil: %+v", r)
+		}
+	}
+	oldHits, err := s.Search(ctx, "value", memory.SearchOptions{At: at.Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oldHits) != 1 || !strings.Contains(oldHits[0].Text, "old value") {
+		t.Fatalf("old instant search = %+v", oldHits)
+	}
+	newHits, err := s.Search(ctx, "value", memory.SearchOptions{At: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newHits) != 1 || !strings.Contains(newHits[0].Text, "new value") {
+		t.Fatalf("new instant search = %+v", newHits)
+	}
+}
+
+func TestSearchResolvesAtInstant(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	day1 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: day1, Text: "alpha on day one"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: day2, Text: "alpha on day two"}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := s.Search(ctx, "alpha", memory.SearchOptions{At: day1.Add(12 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || !strings.Contains(hits[0].Text, "day one") {
+		t.Fatalf("at day1 search = %+v", hits)
+	}
+	hits, err = s.Search(ctx, "alpha", memory.SearchOptions{At: day2.Add(12 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("at day2 search = %+v, want 2 hits", hits)
+	}
+	inj, err := s.Injection(ctx, memory.InjectionOptions{At: day1.Add(12 * time.Hour), Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inj.Text, "day one") || strings.Contains(inj.Text, "day two") {
+		t.Fatalf("at day1 injection = %s", inj.Text)
+	}
+}
+
+func TestControlHonorsAuthorizer(t *testing.T) {
+	ctx := context.Background()
+	denyControl := memory.AuthorizerFunc(func(_ context.Context, req memory.WriteRequest) error {
+		switch req.Op {
+		case memory.OpForget, memory.OpWithhold, memory.OpPurge, memory.OpRelease, memory.OpRollback:
+			return errors.New("control disabled")
+		default:
+			return nil
+		}
+	})
+	s := openStore(t, memory.WithAuthorizer(denyControl))
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "keep me"}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := history[0].ID
+	if _, err := s.Forget(ctx, memory.Filter{IDs: []string{id}}); !errors.Is(err, memory.ErrDenied) {
+		t.Fatalf("denied forget = %v, want ErrDenied", err)
+	}
+	if _, err := s.Withhold(ctx, memory.Filter{IDs: []string{id}}); !errors.Is(err, memory.ErrDenied) {
+		t.Fatalf("denied withhold = %v, want ErrDenied", err)
+	}
+	if _, err := s.Purge(ctx, memory.Filter{IDs: []string{id}}); !errors.Is(err, memory.ErrDenied) {
+		t.Fatalf("denied purge = %v, want ErrDenied", err)
+	}
+	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); err != nil {
+		t.Fatalf("denied control removed the view: %v", err)
+	}
+}
+
+func TestCaptureDoesNotResurrectForgotten(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "forget me"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Curate(ctx, []byte("# Memory\n- forget curated"), memory.Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := s.Materialize(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history = %d, want 2", len(history))
+	}
+	for _, r := range history {
+		if _, err := s.Forget(ctx, memory.Filter{IDs: []string{r.ID}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Capture(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("capture resurrected forgotten daily: %v", err)
+	}
+	if _, err := s.ReadCurated(ctx); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("capture resurrected forgotten curated: %v", err)
+	}
+}
+
+func TestControlWorksInIncognito(t *testing.T) {
+	ctx := memory.WithSession(context.Background(), "s1")
+	s := openStore(t)
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "delete me"}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetIncognito("s1", true)
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Forget(ctx, memory.Filter{IDs: []string{history[0].ID}}); err != nil {
+		t.Fatalf("forget in incognito: %v", err)
+	}
+	rec, err := s.Record(ctx, history[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != memory.StatusForgotten {
+		t.Fatalf("record status = %s, want forgotten", rec.Status)
 	}
 }
 

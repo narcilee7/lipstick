@@ -152,7 +152,7 @@ func handleGet(ctx context.Context, store *Store, raw json.RawMessage) (*capabil
 	if err != nil {
 		return capability.Errorf("memory_get: %v", err), nil
 	}
-	text := string(data)
+	text := string(stripViewMeta(data))
 	if len(text) > MaxToolReadBytes {
 		text = truncateAtBoundary(text, MaxToolReadBytes) + "\n… [truncated]\n"
 	}

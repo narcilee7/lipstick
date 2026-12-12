@@ -66,6 +66,9 @@ func (s *Store) Dream(ctx context.Context, dreamer Dreamer, opts DreamOptions) (
 	if err := ctx.Err(); err != nil {
 		return DreamResult{}, err
 	}
+	if err := s.checkIncognito(ctx); err != nil {
+		return DreamResult{}, err
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -89,7 +92,7 @@ func (s *Store) Dream(ctx context.Context, dreamer Dreamer, opts DreamOptions) (
 			}
 			return DreamResult{}, readErr
 		}
-		daily = append(daily, Document{Path: rel, Content: data})
+		daily = append(daily, Document{Path: rel, Content: stripViewMeta(data)})
 	}
 	if len(daily) == 0 {
 		return DreamResult{Skipped: true, Reason: "no daily logs in window"}, nil
@@ -109,15 +112,47 @@ func (s *Store) Dream(ctx context.Context, dreamer Dreamer, opts DreamOptions) (
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	l, err := s.loadLedger()
+	if err != nil {
+		return DreamResult{}, err
+	}
+	if newest, ok := newestCurated(l); ok && (newest.Status == StatusForgotten || newest.Status == StatusWithheld) {
+		return DreamResult{Skipped: true, Reason: "curated layer is forgotten or withheld"}, nil
+	}
+	current, hasCurrent := latestCurated(l, time.Time{}, false)
+	if hasCurrent && bytes.Equal([]byte(current.Text), data) {
+		return DreamResult{Reason: "curated layer unchanged"}, nil
+	}
+	if !hasCurrent && len(data) == 0 {
+		return DreamResult{Reason: "curated layer unchanged"}, nil
+	}
 	prov := Provenance{Source: SourceDreaming, Trust: Trusted}
 	if err := s.authorize(ctx, WriteRequest{Op: OpDream, Path: CuratedFile, Content: data, Provenance: prov}); err != nil {
 		return DreamResult{}, err
 	}
-	if bytes.Equal(curated, data) {
-		return DreamResult{Reason: "curated layer unchanged"}, nil
+	rec := Record{
+		ID:        newRecordID(),
+		Kind:      KindCurated,
+		Path:      CuratedFile,
+		Text:      string(data),
+		CreatedAt: now,
+		ValidFrom: now,
+		Status:    StatusActive,
+		Source:    prov,
+		Revision:  nextCuratedRevision(l),
+		Digest:    digestOf(string(data)),
+		SessionID: SessionID(ctx),
 	}
-	if err := atomicWrite(s.root, CuratedFile, data); err != nil {
-		return DreamResult{}, fmt.Errorf("memory: dream write: %w", err)
+	if hasCurrent {
+		rec.Supersedes = []string{current.ID}
+		rec.DerivedFrom = []string{current.ID}
+		l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: current.ID, Status: StatusSuperseded, ValidUntil: &now})
+	}
+	if err := s.appendRecord(l, rec); err != nil {
+		return DreamResult{}, err
+	}
+	if err := s.rebuildCuratedView(l); err != nil {
+		return DreamResult{}, err
 	}
 	return DreamResult{Changed: true}, nil
 }
