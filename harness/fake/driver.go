@@ -27,12 +27,10 @@ type Driver struct {
 func New() *Driver {
 	return &Driver{
 		Version: "0.0.0-fake",
-		Caps: harness.CapabilitySet{
-			Streaming:   true,
-			Steering:    "single",
-			Approval:    "intercept",
-			ModelSwitch: true,
-		},
+		// The fake mirrors the contract, not an engine: it streams and does
+		// nothing else. Claiming steering, approvals or model switching here
+		// would let host tests pass against capabilities no driver has.
+		Caps: harness.CapabilitySet{Streaming: true},
 	}
 }
 

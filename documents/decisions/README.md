@@ -17,3 +17,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0011](./0011-turn-context-assembly.md) | 每轮上下文装配：`assembly` 契约 + memory 检索/记录闭环，静态投影之外的动态一半 | accepted |
 | [0012](./0012-tool-plane.md) | 工具面闭环：环境 → 工具目录 → MCP ingress，socket + stdio 桥，MCP 放置属 Profile 数据 | accepted |
 | [0013](./0013-sandbox-enforcement.md) | 沙箱接进 run：definition 策略 + 进程包装强制，拒绝未强制运行，粒度是 runtime | accepted |
+| [0014](./0014-capability-honesty.md) | 能力声明只写已接线、版本只报在跑的：移除假声明 + `--version`/握手探测 | accepted |

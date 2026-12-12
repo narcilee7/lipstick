@@ -7,21 +7,22 @@ import (
 	"context"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/probe"
 	"github.com/lipstick-dev/lipstick/internal/process"
 )
 
-// capabilities mirrors the Pi RPC surface as wired in this driver; refined
-// after conformance runs pin a version.
+// capabilities is what this driver actually wires, not what Pi can do.
+//
+// Removed claims that were never implemented: fork (no Forkable), model switch
+// (no ModelSwitchable), compaction (no CompactionControl), approval observation
+// (the event converter surfaces no approval frames), and custom tools (no MCP
+// configuration path is written for Pi, so the tool plane reports lossy).
 var capabilities = harness.CapabilitySet{
 	Streaming:      true,
 	SessionResume:  true,
-	SessionFork:    true,
 	Steering:       "queued",
-	CustomTools:    true,
-	SkillInjection: true,      // skills are workspace files the agent reads on demand
-	Approval:       "observe", // extension UI interception not yet wired
-	ModelSwitch:    true,
-	Compaction:     true,
+	SkillInjection: true, // skills are workspace files the agent reads on demand
+	Approval:       "none",
 	// No documented RPC mechanism sets the system prompt; the binder injects
 	// persona through AGENTS.md. Claiming true would make the host promise
 	// something this driver cannot keep.
@@ -74,7 +75,11 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 		return nil, err
 	}
 	rt := newRuntime()
-	rt.version = "rpc"
+	rt.caps = capabilities
+	rt.version = "unknown"
+	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
+		rt.version = v
+	}
 	rt.model = spec.Model
 	rt.attach(proc.Stdin(), proc.Stdout())
 	rt.closeFn = func() { _ = proc.Stdin().Close() } // best-effort: stdin is already gone if the child exited

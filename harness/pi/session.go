@@ -26,12 +26,7 @@ func (s *session) announce() {
 			Harness:        "pi",
 			HarnessVersion: s.rt.version,
 			Model:          s.rt.model,
-			Capabilities: map[string]bool{
-				"streaming":      true,
-				"session_resume": true,
-				"steering":       true,
-				"custom_tools":   true,
-			},
+			Capabilities:   s.rt.caps.Map(),
 		},
 	})
 }

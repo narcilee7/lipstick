@@ -31,12 +31,7 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 			Harness:        "codex",
 			HarnessVersion: s.rt.version,
 			Model:          s.rt.model,
-			Capabilities: map[string]bool{
-				"streaming":      true,
-				"session_resume": true,
-				"steering":       true,
-				"approval":       true,
-			},
+			Capabilities:   s.rt.caps.Map(),
 		},
 	})
 

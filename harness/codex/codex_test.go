@@ -349,3 +349,35 @@ func TestNewSessionUsesSessionWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCapabilitiesMatchWiring(t *testing.T) {
+	if capabilities.SessionFork {
+		if _, ok := any(&runtime{}).(harness.Forkable); !ok {
+			t.Fatal("claims session fork without Forkable")
+		}
+	}
+	if capabilities.SandboxPolicyInjection {
+		t.Fatal("claims sandboxPolicy injection; turn/start does not carry it yet")
+	}
+	if capabilities.CustomTools {
+		t.Fatal("claims custom tools although no MCP configuration path is written")
+	}
+}
+
+// The engine is the authority on its own version: the handshake must replace
+// the driver's guess.
+func TestAbsorbInitializeReadsServerVersion(t *testing.T) {
+	rt := newRuntime("/work", nil)
+	rt.absorbInitialize(json.RawMessage(`{"serverInfo":{"name":"codex","version":"0.9.1"}}`))
+	if rt.version != "0.9.1" {
+		t.Fatalf("version = %q", rt.version)
+	}
+	rt.absorbInitialize(json.RawMessage(`{"version":"0.10.0"}`))
+	if rt.version != "0.10.0" {
+		t.Fatalf("version = %q", rt.version)
+	}
+	rt.absorbInitialize(json.RawMessage(`not json`))
+	if rt.version != "0.10.0" {
+		t.Fatalf("garbage overwrote a known version: %q", rt.version)
+	}
+}

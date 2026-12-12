@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/probe"
 	"github.com/lipstick-dev/lipstick/internal/process"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -24,14 +25,17 @@ type Options struct {
 	ApprovalHandler ApprovalHandler
 }
 
+// capabilities is what this driver actually wires. Removed claims that the
+// engine supports but this driver never exercises: fork (no Forkable), custom
+// tools (no workspace config is written; the tool plane reports lossy), and
+// sandboxPolicy injection (turn/start does not carry it yet — ADR-0013 leaves
+// that to a verified translation).
 var capabilities = harness.CapabilitySet{
-	Streaming:              true,
-	SessionResume:          true,
-	SessionFork:            true,
-	Steering:               "single", // turn/steer, no queue semantics
-	CustomTools:            true,     // MCP servers via configuration
-	Approval:               "intercept",
-	SandboxPolicyInjection: true, // sandboxPolicy on turn/start
+	Streaming:          true,
+	SessionResume:      true,
+	Steering:           "single", // turn/steer, no queue semantics
+	CustomSystemPrompt: true,     // developerInstructions on thread/start
+	Approval:           "intercept",
 }
 
 func New(opts Options) harness.Provider {
@@ -72,7 +76,10 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 		return nil, err
 	}
 	rt := newRuntime(spec.WorkDir, p.opts.ApprovalHandler)
-	rt.version = "app-server"
+	rt.version = "unknown"
+	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
+		rt.version = v
+	}
 	rt.model = spec.Model
 	rt.connect(proc.Stdin(), proc.Stdout(), func() error { return proc.Stdin().Close() })
 	if err := rt.handshake(ctx); err != nil {

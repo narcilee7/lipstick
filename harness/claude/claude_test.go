@@ -285,3 +285,36 @@ type nopWriteCloser struct{}
 
 func (nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (nopWriteCloser) Close() error                { return nil }
+
+func TestCapabilitiesMatchWiring(t *testing.T) {
+	if capabilities.SessionFork {
+		t.Fatal("claims session fork without Forkable")
+	}
+	if capabilities.Approval != "none" && capabilities.Approval != "" {
+		t.Fatal("claims an approval surface this driver does not surface")
+	}
+	if !capabilities.SessionResume {
+		t.Fatal("under-claims resume, which the driver implements")
+	}
+}
+
+// The init frame is synthesized by the driver; it must carry the probed
+// version and the wired capabilities, and use the pointer payload shape that
+// replay produces.
+func TestSystemInitCarriesVersionAndCaps(t *testing.T) {
+	raw := json.RawMessage(`{"type":"system","subtype":"init","session_id":"s1","model":"m"}`)
+	evs := convertMessage(raw, func(string) {}, "2.1.0", capabilities)
+	if len(evs) != 1 || evs[0].Type != protocol.EventSystemInit {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, ok := evs[0].Payload.(*protocol.SystemInitPayload)
+	if !ok {
+		t.Fatalf("payload type = %T", evs[0].Payload)
+	}
+	if p.HarnessVersion != "2.1.0" || p.Model != "m" {
+		t.Fatalf("payload = %+v", p)
+	}
+	if !p.Capabilities["streaming"] || p.Capabilities["session_fork"] {
+		t.Fatalf("capability snapshot = %v", p.Capabilities)
+	}
+}

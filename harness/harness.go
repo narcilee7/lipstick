@@ -16,8 +16,15 @@ type ProviderInfo struct {
 	Declared       CapabilitySet
 }
 
-// CapabilitySet is the effective capability set, probed after Runtime start —
-// never a static advertisement.
+// CapabilitySet is the effective capability set: what this driver actually
+// wired, checked against the running engine where the protocol allows.
+//
+// The distinction matters (ADR-0010): a capability is a promise the host acts
+// on. Claiming fork support without a Forkable implementation, or custom tools
+// without a configuration path, makes the host and the user plan around
+// something that does not exist. Features that this driver implements but the
+// engine may lack are narrowed at Start (version/protocol probe); features with
+// no negotiation are only claimed when the wiring exists.
 type CapabilitySet struct {
 	Streaming              bool
 	SessionResume          bool
@@ -31,6 +38,24 @@ type CapabilitySet struct {
 	ModelSwitch            bool
 	Compaction             bool
 	SandboxPolicyInjection bool
+}
+
+// Map renders the set as the flat snapshot carried by system_init.
+func (c CapabilitySet) Map() map[string]bool {
+	return map[string]bool{
+		"streaming":                c.Streaming,
+		"session_resume":           c.SessionResume,
+		"session_fork":             c.SessionFork,
+		"custom_tools":             c.CustomTools,
+		"custom_system_prompt":     c.CustomSystemPrompt,
+		"skill_injection":          c.SkillInjection,
+		"native_terminal":          c.NativeTerminal,
+		"model_switch":             c.ModelSwitch,
+		"compaction":               c.Compaction,
+		"sandbox_policy_injection": c.SandboxPolicyInjection,
+		"steering":                 c.Steering != "" && c.Steering != "none",
+		"approval":                 c.Approval != "" && c.Approval != "none",
+	}
 }
 
 type RuntimeSpec struct {

@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 
+	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
@@ -10,7 +11,7 @@ import (
 // Partial token deltas are not mapped (the CLI sends whole blocks unless
 // --include-partial-messages is set); conservative, refined against
 // recorded transcripts before conformance.
-func convertMessage(raw json.RawMessage, captureSessionID func(string)) []protocol.Event {
+func convertMessage(raw json.RawMessage, captureSessionID func(string), version string, caps harness.CapabilitySet) []protocol.Event {
 	var head struct {
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
@@ -31,9 +32,13 @@ func convertMessage(raw json.RawMessage, captureSessionID func(string)) []protoc
 		captureSessionID(msg.SessionID)
 		return []protocol.Event{{
 			Type: protocol.EventSystemInit,
-			Payload: protocol.SystemInitPayload{
-				Harness: "claude-code",
-				Model:   msg.Model,
+			// Pointer payload: replayed events decode into pointers, so a
+			// live value type would make subscribers miss one of the two.
+			Payload: &protocol.SystemInitPayload{
+				Harness:        "claude-code",
+				HarnessVersion: version,
+				Model:          msg.Model,
+				Capabilities:   caps.Map(),
 			},
 			Raw: raw,
 		}}

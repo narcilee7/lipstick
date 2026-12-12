@@ -19,6 +19,9 @@ type runtime struct {
 	// version/model are reported in the run's system_init snapshot.
 	version string
 	model   string
+	// caps is the effective set after negotiation; newRuntime starts from the
+	// driver's wired set and handshake may narrow it.
+	caps harness.CapabilitySet
 
 	cwd      string
 	approval ApprovalHandler
@@ -35,6 +38,7 @@ func newRuntime(cwd string, approval ApprovalHandler) *runtime {
 	return &runtime{
 		cwd:      cwd,
 		approval: approval,
+		caps:     capabilities,
 		bus:      eventbus.New(),
 		exited:   make(chan struct{}),
 	}
@@ -63,10 +67,33 @@ func (r *runtime) handshake(ctx context.Context) error {
 	}, &init); err != nil {
 		return err
 	}
+	r.absorbInitialize(init)
 	return r.conn.Notify(ctx, "initialized", map[string]any{})
 }
 
-func (r *runtime) Capabilities() harness.CapabilitySet { return capabilities }
+// absorbInitialize reads the server's identity from the handshake. The engine
+// is the authority on its own version; a driver that hardcodes it is reporting
+// wishful thinking (the run's system_init would carry a version nobody runs).
+func (r *runtime) absorbInitialize(raw json.RawMessage) {
+	var info struct {
+		Version    string `json:"version"`
+		ServerInfo struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return
+	}
+	switch {
+	case info.ServerInfo.Version != "":
+		r.version = info.ServerInfo.Version
+	case info.Version != "":
+		r.version = info.Version
+	}
+}
+
+func (r *runtime) Capabilities() harness.CapabilitySet { return r.caps }
 
 func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (harness.BoundSession, error) {
 	// Codex binds a workspace per thread, so a session can point at its own

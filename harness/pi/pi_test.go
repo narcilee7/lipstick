@@ -158,3 +158,31 @@ func TestProcessExitFailsRun(t *testing.T) {
 		t.Fatal("Run did not unblock after process exit")
 	}
 }
+
+// A capability is a promise the host plans around. Every claim must have a
+// backing implementation in this driver, not just exist in the engine.
+func TestCapabilitiesMatchWiring(t *testing.T) {
+	if capabilities.SessionFork {
+		if _, ok := any(&runtime{}).(harness.Forkable); !ok {
+			t.Fatal("claims session fork without Forkable")
+		}
+	}
+	if capabilities.ModelSwitch {
+		if _, ok := any(&runtime{}).(harness.ModelSwitchable); !ok {
+			t.Fatal("claims model switch without ModelSwitchable")
+		}
+	}
+	if capabilities.Compaction {
+		if _, ok := any(&session{}).(harness.CompactionControl); !ok {
+			t.Fatal("claims compaction without CompactionControl")
+		}
+	}
+	if capabilities.SessionResume {
+		if _, ok := any(&runtime{}).(harness.Resumable); !ok {
+			t.Fatal("claims resume without Resumable")
+		}
+	}
+	if capabilities.Approval != "none" && capabilities.Approval != "" {
+		t.Fatal("claims an approval surface this driver does not surface")
+	}
+}

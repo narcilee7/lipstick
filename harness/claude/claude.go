@@ -13,6 +13,7 @@ import (
 	"context"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/probe"
 )
 
 type Options struct {
@@ -20,15 +21,17 @@ type Options struct {
 	Args []string
 }
 
+// capabilities is what this driver actually wires. It never surfaces approval
+// frames, so the claim is "none", not "observe": a host planning an approval
+// surface around this driver would wait forever.
 var capabilities = harness.CapabilitySet{
 	Streaming:          true,
 	SessionResume:      true,
-	Steering:           "none",    // no mid-run injection; Interrupt only
-	CustomTools:        true,      // MCP servers via harness configuration
-	SkillInjection:     true,      // native: .claude/skills/<name>/SKILL.md
-	CustomSystemPrompt: true,      // --append-system-prompt
-	Approval:           "observe", // permission modes decide; stream shows outcomes
-	Compaction:         false,     // harness-managed, not controllable
+	Steering:           "none", // no mid-run injection; Interrupt only
+	CustomTools:        true,   // MCP servers via the workspace .mcp.json the binder writes
+	SkillInjection:     true,   // native: .claude/skills/<name>/SKILL.md
+	CustomSystemPrompt: true,   // --append-system-prompt
+	Approval:           "none",
 }
 
 func New(opts Options) harness.Provider {
@@ -65,6 +68,9 @@ func (p *provider) Start(ctx context.Context, spec harness.RuntimeSpec) (harness
 	rt := newRuntime(p.opts, spec.WorkDir)
 	rt.env = spec.Env
 	rt.wrap = spec.Wrap
+	if v, err := probe.EngineVersion(ctx, p.opts.Path); err == nil {
+		rt.version = v
+	}
 	if err := rt.spawn(); err != nil {
 		return nil, err
 	}

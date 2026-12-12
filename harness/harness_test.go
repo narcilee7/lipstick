@@ -19,3 +19,17 @@ func TestEnvListIsSorted(t *testing.T) {
 		t.Fatal("empty env should be nil so the child inherits")
 	}
 }
+
+func TestCapabilityMapSnapshot(t *testing.T) {
+	c := harness.CapabilitySet{Streaming: true, Steering: "queued", Approval: "intercept", SessionResume: true}
+	m := c.Map()
+	if !m["streaming"] || !m["steering"] || !m["approval"] || !m["session_resume"] {
+		t.Fatalf("map = %v", m)
+	}
+	if m["session_fork"] || m["compaction"] {
+		t.Fatalf("unclaimed capability appears in the snapshot: %v", m)
+	}
+	if (harness.CapabilitySet{Steering: "none", Approval: "none"}).Map()["steering"] {
+		t.Fatal("steering=none reported as a capability")
+	}
+}

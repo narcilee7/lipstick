@@ -17,6 +17,10 @@ type runtime struct {
 	cwd  string
 	env  map[string]string
 	wrap harness.ProcessWrapper
+	// version is the engine's self-reported version; caps is what this driver
+	// wires (probed at Start for the version, narrowed never faked for caps).
+	version string
+	caps    harness.CapabilitySet
 
 	// spawnFn is replaceable in tests; production spawns the real CLI.
 	// It returns the process's stdin, stdout, and a wait function.
@@ -34,10 +38,12 @@ type runtime struct {
 
 func newRuntime(opts Options, cwd string) *runtime {
 	rt := &runtime{
-		opts:   opts,
-		cwd:    cwd,
-		bus:    eventbus.New(),
-		exited: make(chan struct{}),
+		opts:    opts,
+		cwd:     cwd,
+		version: "unknown",
+		caps:    capabilities,
+		bus:     eventbus.New(),
+		exited:  make(chan struct{}),
 	}
 	rt.spawnFn = rt.spawnReal
 	return rt
@@ -91,7 +97,7 @@ func (r *runtime) spawn(extraArgs ...string) error {
 	return nil
 }
 
-func (r *runtime) Capabilities() harness.CapabilitySet { return capabilities }
+func (r *runtime) Capabilities() harness.CapabilitySet { return r.caps }
 
 func (r *runtime) NewSession(ctx context.Context, spec harness.SessionSpec) (harness.BoundSession, error) {
 	return &session{rt: r}, nil
@@ -140,7 +146,7 @@ func (r *runtime) readLoop(stdout io.Reader) {
 		if err := dec.Decode(&raw); err != nil {
 			return
 		}
-		if evs := convertMessage(raw, r.captureSessionID); len(evs) > 0 {
+		if evs := convertMessage(raw, r.captureSessionID, r.version, r.caps); len(evs) > 0 {
 			for _, ev := range evs {
 				r.bus.Publish(ev)
 			}
