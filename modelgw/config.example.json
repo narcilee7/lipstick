@@ -1,0 +1,31 @@
+{
+  "listen": "127.0.0.1:8787",
+  "default_provider": "openai",
+  "auth_token": "env.MODELGW_TOKEN",
+  "providers": [
+    {
+      "name": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "models": ["gpt-4o", "gpt-4o-mini"],
+      "keys": [
+        {
+          "name": "openai-primary",
+          "value": "env.OPENAI_API_KEY",
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "name": "anthropic",
+      "base_url": "https://api.anthropic.com",
+      "models": ["claude-sonnet-4"],
+      "keys": [
+        {
+          "name": "anthropic-primary",
+          "value": "env.ANTHROPIC_API_KEY",
+          "weight": 1
+        }
+      ]
+    }
+  ]
+}

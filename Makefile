@@ -8,7 +8,7 @@ COVER   ?= coverage.out
 # falls back to $(go env GOPATH)/bin. (Portable across GNU and BSD make.)
 LINT    = golangci-lint
 
-.PHONY: all build test test-race cover vet lint fmt fmt-check tidy clean ci help
+.PHONY: all build test test-race cover vet lint fmt fmt-check tidy clean ci help modelgw modelgw-build
 
 all: fmt-check vet test build
 
@@ -22,7 +22,8 @@ help:
 	@echo "fmt-check  fail if any file is not gofmt'd"
 	@echo "tidy       go mod tidy + verify no diff"
 	@echo "lint       $(LINT) (errcheck/govet/staticcheck/... + gofmt/goimports)"
-	@echo "ci         fmt-check + tidy + vet + lint + test-race + build"
+	@echo "ci         fmt-check + tidy + vet + lint + test-race + build + modelgw"
+	@echo "modelgw    test + build the model gateway (separate module, ADR-0005)"
 	@echo "clean      remove build and coverage output"
 
 build:
@@ -76,5 +77,13 @@ clean:
 	$(GO) clean
 	rm -f $(BIN) $(COVER)
 
-ci: fmt-check tidy vet lint test-race build
+# The model gateway is a separate Go module (ADR-0005): the root module cannot
+# import it, and ./... does not descend into it.
+modelgw:
+	cd modelgw && $(GO) test ./... && $(GO) build -trimpath -o /dev/null ./cmd/modelgw
+
+modelgw-build:
+	cd modelgw && $(GO) build -trimpath -o ../modelgw-bin ./cmd/modelgw
+
+ci: fmt-check tidy vet lint test-race build modelgw
 	@echo "ci: ok"

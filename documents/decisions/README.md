@@ -8,3 +8,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0002](./0002-apps-layout.md) | apps/ 交付层布局：CLI/TUI/Web 共享一套服务，根目录为可嵌入框架 | accepted |
 | [0003](./0003-compose-not-build.md) | 网关边界：只自研契约与治理，传输/适配一律组合成熟 SDK | accepted |
 | [0004](./0004-gateway-has-no-model-layer.md) | Gateway 不含模型层：只记录模型偏好，不代理/不做 fallback | accepted |
+| [0005](./0005-model-gateway-is-its-own-module.md) | 模型网关独立 module/进程，仅以 OpenAI 兼容端点接触 lipstick | accepted |

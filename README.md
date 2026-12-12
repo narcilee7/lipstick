@@ -26,7 +26,8 @@ make lint       # golangci-lint（需先 go install，见 .golangci.yml）
 make fmt        # gofmt -w
 make fmt-check  # 校验格式
 make tidy       # go mod tidy 并校验未产生 diff
-make ci         # fmt-check + tidy + vet + lint + test-race + build
+make modelgw    # 模型网关：测试 + 编译（独立 module）
+make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 ```
 
 `make help` 可列出全部目标。
@@ -39,5 +40,6 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build
 
 > 自研边界见 [ADR-0003](documents/decisions/0003-compose-not-build.md)：契约与治理自研，传输与平台适配复用成熟 SDK。
 > 模型边界见 [ADR-0004](documents/decisions/0004-gateway-has-no-model-layer.md)：gateway 记录模型偏好，绝不代理模型流量。
+> 模型网关是独立 module/进程（[ADR-0005](documents/decisions/0005-model-gateway-is-its-own-module.md)）：见 [modelgw/](modelgw/)，与 lipstick 只以 OpenAI 兼容端点接触。
 
 > ⚠️ go.mod 中 module path `github.com/lipstick-dev/lipstick` 为占位，完成命名核查后统一替换。
