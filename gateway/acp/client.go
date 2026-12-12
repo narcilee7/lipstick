@@ -326,6 +326,15 @@ func (c *Client) replyErr(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc
 
 // NewSession asks the external agent for a session and records it.
 func (c *Client) NewSession(ctx context.Context, req NewSessionRequest) (string, error) {
+	// The schema requires both arrays; a strict agent rejects the request
+	// outright when they are absent, so normalize instead of relying on the
+	// peer's tolerance.
+	if req.AdditionalDirectories == nil {
+		req.AdditionalDirectories = []string{}
+	}
+	if len(req.McpServers) == 0 {
+		req.McpServers = json.RawMessage(`[]`)
+	}
 	var res NewSessionResponse
 	if err := c.conn.Call(ctx, MethodSessionNew, req, &res); err != nil {
 		return "", fmt.Errorf("acp: session/new: %w", err)

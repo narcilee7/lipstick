@@ -92,9 +92,13 @@ type PromptCapabilities struct {
 // gets, and what instructions it follows. These map onto our SessionSpec, which
 // is why the binder's projection survives the trip.
 type NewSessionRequest struct {
-	Cwd                   string          `json:"cwd"`
-	AdditionalDirectories []string        `json:"additionalDirectories,omitempty"`
-	McpServers            json.RawMessage `json:"mcpServers,omitempty"`
+	Cwd string `json:"cwd"`
+	// AdditionalDirectories and McpServers are required by the v1 schema:
+	// omitting them makes a strict agent reject the call with "invalid
+	// params" (measured against claude-agent-acp). Empty arrays are the
+	// correct "none" value, and nil is normalized before sending.
+	AdditionalDirectories []string        `json:"additionalDirectories"`
+	McpServers            json.RawMessage `json:"mcpServers"`
 	SystemPrompt          json.RawMessage `json:"systemPrompt,omitempty"`
 }
 
