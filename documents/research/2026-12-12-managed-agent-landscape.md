@@ -52,6 +52,8 @@ lipstick 的架构文档此前只有向内看的设计，缺少向外看的形�
 
 ### 4.2 暴露的缺口（按重要性）
 
+> 本节写于当天早些时候，双工、委派、浏览器、记忆、静态密钥落地之后已过时。缺口以 [竞品缺口对照](./2026-12-12-competitive-gaps.md) 为准。下面六条保留作当时的判断记录。
+
 1. **Channel 是单工设计**：目前只有"人 → Agent"。这波形态的核心是 Agent → 人（完成通知、日报摘要、审批请求推送）。Channel 必须是双工接口，出站 `Send(sessionID, message)` 与入站对等；事件总线需要 `notification` / `approval_request` 的出站路由目标；出站寻址与入站寻址共用同一张路由表。
 2. **Delegation 只有名字没有设计**：Bot 间消息（异步 inbox 语义）、任务交接（handoff with context）、受控子 Session 派生。这指向五个正交维度之外实际存在的第六个维度——Agent 间关系，至少要在 Instance 层预留。
 3. **连接器凭证管理空白**：需要 credential store（token、OAuth refresh、按 Environment/Instance 作用域），由 Resolver 在解析 capability 时注入。优先级高于 Memory。
