@@ -1,0 +1,5 @@
+/lipstick
+*.test
+*.out
+/dist/
+coverage.out
