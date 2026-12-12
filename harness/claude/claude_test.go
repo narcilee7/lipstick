@@ -483,3 +483,84 @@ func TestApprovalWithoutHandlerDenies(t *testing.T) {
 		}
 	}
 }
+
+// Names on the wire vs names in the log. Claude reaches lipstick's own tools
+// through an MCP server called "lipstick", so they arrive as
+// `mcp__lipstick__ws__fs_read`; every other surface (policy rules, connector
+// prefixes, the other drivers) calls that `ws__fs_read`. A driver that passes
+// the engine's spelling through makes approval rules silently stop matching,
+// which is why this is tested rather than normalised by eye.
+func TestToolNamesAreCanonical(t *testing.T) {
+	cases := map[string]string{
+		"Bash":                                "bash",
+		"Read":                                "Read",
+		"mcp__lipstick__ws__fs_read":          "ws__fs_read",
+		"mcp__lipstick__github__create_issue": "github__create_issue",
+		// A server the user configured outside lipstick keeps its namespace:
+		// claiming it as ours would make an approval rule look like it covers
+		// a tool it does not.
+		"mcp__web-reader__webReader": "mcp__web-reader__webReader",
+	}
+	for in, want := range cases {
+		if got := canonicalToolName(in); got != want {
+			t.Errorf("canonicalToolName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Recorded frames from a 2.1.318 run. The completion frame carries only the
+// tool_use id, and the result may be a string or a block array — both shapes
+// appeared in the same session.
+func TestToolLifecycleFromRecordedFrames(t *testing.T) {
+	names := map[string]string{}
+
+	started := []byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"mcp__lipstick__ws__fs_write","input":{"path":"a.txt","content":"x"}}]}}`)
+	evs := convert(started, func(string) {}, "2.1.318", capabilities, names)
+	if len(evs) != 1 || evs[0].Type != protocol.EventToolCall {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, _ := protocol.PayloadAs[protocol.ToolCallPayload](evs[0])
+	if p.Name != "ws__fs_write" || p.Status != protocol.ToolCallStarted || evs[0].CausedBy != "call_1" {
+		t.Fatalf("started = %+v caused_by=%q", p, evs[0].CausedBy)
+	}
+
+	// String content: the log line must be the text, not JSON with quotes.
+	completed := []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok","is_error":false}]}}`)
+	evs = convert(completed, func(string) {}, "2.1.318", capabilities, names)
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, _ = protocol.PayloadAs[protocol.ToolCallPayload](evs[0])
+	if p.Name != "ws__fs_write" || p.Result != "ok" || p.Status != protocol.ToolCallCompleted {
+		t.Fatalf("completed = %+v", p)
+	}
+	if evs[0].CausedBy != "call_1" {
+		t.Fatalf("caused_by = %q", evs[0].CausedBy)
+	}
+	// The entry is consumed: a long session must not accumulate one string per
+	// tool call.
+	if len(names) != 0 {
+		t.Fatalf("tool name table kept %d entries", len(names))
+	}
+
+	// Block-array content, and a failure the engine already decided.
+	failed := []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_2","is_error":true,"content":[{"type":"text","text":"exit 1"},{"type":"image","source":{}}]}]}}`)
+	evs = convert(failed, func(string) {}, "2.1.318", capabilities, names)
+	p, _ = protocol.PayloadAs[protocol.ToolCallPayload](evs[0])
+	if p.Status != protocol.ToolCallFailed || p.Error != "exit 1\n[image]" || p.Result != "" {
+		t.Fatalf("failed = %+v", p)
+	}
+}
+
+// Thinking blocks are the model's reasoning, not its answer.
+func TestThinkingBlocksAreThoughtDeltas(t *testing.T) {
+	raw := []byte(`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"considering the file"}]}}`)
+	evs := convert(raw, func(string) {}, "2.1.318", capabilities, nil)
+	if len(evs) != 1 || evs[0].Type != protocol.EventThoughtDelta {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, _ := protocol.PayloadAs[protocol.TextDeltaPayload](evs[0])
+	if p.Delta != "considering the file" {
+		t.Fatalf("delta = %q", p.Delta)
+	}
+}
