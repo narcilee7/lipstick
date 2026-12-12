@@ -22,6 +22,7 @@ help:
 	@echo "fmt-check  fail if any file is not gofmt'd"
 	@echo "tidy       go mod tidy + verify no diff"
 	@echo "lint       $(LINT) (errcheck/govet/staticcheck/... + gofmt/goimports)"
+	@echo "arch       architecture assertions (composition root, core purity, layering)"
 	@echo "ci         fmt-check + tidy + vet + lint + test-race + build + modelgw"
 	@echo "modelgw    test + build the model gateway (separate module, ADR-0005)"
 	@echo "clean      remove build and coverage output"
@@ -41,6 +42,11 @@ cover:
 
 vet:
 	$(GO) vet $(PKG)
+
+# Architecture rules that no compiler enforces: one composition root, pure
+# contract packages, no framework -> delivery imports (internal/archtest).
+arch:
+	$(GO) test ./internal/archtest/
 
 lint:
 	@bin=$$(command -v "$(LINT)" 2>/dev/null); \

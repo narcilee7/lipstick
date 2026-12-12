@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/agentfile"
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/state"
 )
@@ -32,7 +32,7 @@ func newSessionsListCmd() *cobra.Command {
 		Short: "List sessions for an agent",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			def, err := agent.Load(agentDir)
+			def, err := agentfile.Load(agentDir)
 			if err != nil {
 				return err
 			}

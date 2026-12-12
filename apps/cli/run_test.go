@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/agentfile"
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/storage/sqlite"
 )
@@ -246,7 +246,7 @@ func TestDefinitionDigestIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	def, err := agent.Load(dir)
+	def, err := agentfile.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

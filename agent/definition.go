@@ -12,18 +12,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/lipstick-dev/lipstick/sandbox"
 )
-
-// Definition file names, in lookup order.
-var definitionFiles = []string{"agent.yaml", "agent.yml", "agent.json"}
 
 // APIVersionV1 is the current definition schema version.
 const APIVersionV1 = "v1"
@@ -113,57 +106,6 @@ type Definition struct {
 	// Dir is where the definition was loaded from. Not serialized: it is
 	// provenance, and it is what resources/ and the binder read.
 	Dir string `yaml:"-" json:"-"`
-}
-
-// Load reads a definition from dir, or from dir/agent.yaml.
-func Load(dir string) (Definition, error) {
-	if dir == "" {
-		return Definition{}, errors.New("agent: definition directory is required")
-	}
-	path, err := findDefinition(dir)
-	if err != nil {
-		return Definition{}, err
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Definition{}, fmt.Errorf("agent: read %s: %w", path, err)
-	}
-	var def Definition
-	if strings.HasSuffix(path, ".json") {
-		dec := json.NewDecoder(strings.NewReader(string(data)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&def); err != nil {
-			return Definition{}, fmt.Errorf("agent: parse %s: %w", path, err)
-		}
-	} else {
-		dec := yaml.NewDecoder(strings.NewReader(string(data)))
-		dec.KnownFields(true) // a typo in a field name must fail, not be ignored
-		if err := dec.Decode(&def); err != nil {
-			return Definition{}, fmt.Errorf("agent: parse %s: %w", path, err)
-		}
-	}
-	def.Dir = filepath.Dir(path)
-	if err := def.Validate(); err != nil {
-		return Definition{}, err
-	}
-	return def, nil
-}
-
-// Save writes the definition back to its directory as agent.yaml. It exists so
-// tooling (init, edit) does not hand-serialize.
-func (d Definition) Save() error {
-	if d.Dir == "" {
-		return errors.New("agent: definition has no directory")
-	}
-	data, err := yaml.Marshal(d)
-	if err != nil {
-		return fmt.Errorf("agent: marshal: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(d.Dir, "agent.yaml"), data, 0o644); err != nil {
-		return fmt.Errorf("agent: write: %w", err)
-	}
-	return nil
 }
 
 // Validate rejects definitions that would fail later, mid-run.
@@ -264,20 +206,3 @@ func (d Definition) Digest() string {
 
 // IsStrict reports whether the definition asks for strict isolation.
 func (d Definition) IsStrict() bool { return d.Isolation == IsolationStrict }
-
-func findDefinition(dir string) (string, error) {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return "", fmt.Errorf("agent: %q: %w", dir, err)
-	}
-	if !info.IsDir() {
-		return dir, nil // an explicit file path
-	}
-	for _, name := range definitionFiles {
-		path := filepath.Join(dir, name)
-		if _, err := os.Stat(path); err == nil {
-			return path, nil
-		}
-	}
-	return "", fmt.Errorf("agent: no definition file in %q (looked for %s)", dir, strings.Join(definitionFiles, ", "))
-}

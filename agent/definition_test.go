@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/agentfile"
 )
 
 func writeDef(t *testing.T, content string) string {
@@ -28,7 +29,7 @@ approvals: ask
 env:
   GIT_AUTHOR_NAME: lipstick
 `)
-	def, err := agent.Load(dir)
+	def, err := agentfile.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ env:
 // configuration the author never wrote.
 func TestUnknownFieldIsRejected(t *testing.T) {
 	dir := writeDef(t, "name: x\nharness: pi\nnot_a_field: typo\n")
-	if _, err := agent.Load(dir); err == nil {
+	if _, err := agentfile.Load(dir); err == nil {
 		t.Fatal("unknown field accepted")
 	}
 }
@@ -65,7 +66,7 @@ func TestValidation(t *testing.T) {
 	}
 	for name, content := range cases {
 		dir := writeDef(t, content)
-		_, err := agent.Load(dir)
+		_, err := agentfile.Load(dir)
 		wantErr := name != "good"
 		if wantErr && err == nil {
 			t.Fatalf("%s: accepted", name)
@@ -77,7 +78,7 @@ func TestValidation(t *testing.T) {
 }
 
 func TestDefaultsApprovalsToAsk(t *testing.T) {
-	def, err := agent.Load(writeDef(t, "name: x\nharness: pi\n"))
+	def, err := agentfile.Load(writeDef(t, "name: x\nharness: pi\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,18 +90,18 @@ func TestDefaultsApprovalsToAsk(t *testing.T) {
 // The digest identifies a configuration snapshot: an edited definition must not
 // look like the same agent that ran last month.
 func TestDigestTracksConfiguration(t *testing.T) {
-	a, err := agent.Load(writeDef(t, "name: x\nharness: pi\nmodel: a\n"))
+	a, err := agentfile.Load(writeDef(t, "name: x\nharness: pi\nmodel: a\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := agent.Load(writeDef(t, "name: x\nharness: pi\nmodel: b\n"))
+	b, err := agentfile.Load(writeDef(t, "name: x\nharness: pi\nmodel: b\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a.Digest() == b.Digest() {
 		t.Fatal("digest ignored the model change")
 	}
-	c, err := agent.Load(writeDef(t, "name: x\nharness: pi\nmodel: a\n"))
+	c, err := agentfile.Load(writeDef(t, "name: x\nharness: pi\nmodel: a\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestDigestTracksConfiguration(t *testing.T) {
 
 func TestExplicitFilePath(t *testing.T) {
 	dir := writeDef(t, "name: x\nharness: pi\n")
-	def, err := agent.Load(filepath.Join(dir, "agent.yaml"))
+	def, err := agentfile.Load(filepath.Join(dir, "agent.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func TestExplicitFilePath(t *testing.T) {
 }
 
 func TestMissingDefinition(t *testing.T) {
-	_, err := agent.Load(t.TempDir())
+	_, err := agentfile.Load(t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "no definition file") {
 		t.Fatalf("err = %v", err)
 	}
@@ -137,7 +138,7 @@ sandbox:
   allowlist: ["localhost:8080"]
   enforcement: host
 `)
-	def, err := agent.Load(dir)
+	def, err := agentfile.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ sandbox:
 		t.Fatalf("sandbox = %+v", def.Sandbox)
 	}
 
-	other, err := agent.Load(writeDef(t, "name: sandboxed\nharness: pi\n"))
+	other, err := agentfile.Load(writeDef(t, "name: sandboxed\nharness: pi\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ sandbox:
   filesystem: writable-ish
   network: off
 `)
-	if _, err := agent.Load(dir); err == nil {
+	if _, err := agentfile.Load(dir); err == nil {
 		t.Fatal("unknown filesystem mode was accepted")
 	}
 }
@@ -191,7 +192,7 @@ environments:
     computer:
       headless: true
 `)
-	def, err := agent.Load(dir)
+	def, err := agentfile.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ environments:
 		t.Fatalf("ssh = %+v", def.Environments[1].SSH)
 	}
 
-	plain, err := agent.Load(writeDef(t, "name: multi\nharness: pi\n"))
+	plain, err := agentfile.Load(writeDef(t, "name: multi\nharness: pi\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestInvalidEnvironmentsAreRejected(t *testing.T) {
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := agent.Load(writeDef(t, content)); err == nil {
+			if _, err := agentfile.Load(writeDef(t, content)); err == nil {
 				t.Fatal("invalid environment was accepted")
 			}
 		})
@@ -237,7 +238,7 @@ approval_policy:
   allow: ["git status", "make test"]
   deny: ["rm -rf"]
 `)
-	def, err := agent.Load(dir)
+	def, err := agentfile.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ approval_policy:
 		t.Fatalf("policy = %+v", def.ApprovalPolicy)
 	}
 
-	plain, err := agent.Load(writeDef(t, "name: ruled\nharness: pi\n"))
+	plain, err := agentfile.Load(writeDef(t, "name: ruled\nharness: pi\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,41 +255,41 @@ approval_policy:
 	}
 
 	bad := writeDef(t, "name: ruled\nharness: pi\napproval_policy:\n  allow: [\"\"]\n")
-	if _, err := agent.Load(bad); err == nil {
+	if _, err := agentfile.Load(bad); err == nil {
 		t.Fatal("empty policy prefix was accepted")
 	}
 }
 
 func TestAPIVersionIsValidatedAndHashed(t *testing.T) {
-	v1, err := agent.Load(writeDef(t, "apiVersion: v1\nname: a\nharness: pi\n"))
+	v1, err := agentfile.Load(writeDef(t, "apiVersion: v1\nname: a\nharness: pi\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	implicit, err := agent.Load(writeDef(t, "name: a\nharness: pi\n"))
+	implicit, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v1.Digest() != implicit.Digest() {
 		t.Fatal("explicit v1 and implicit v1 should be the same identity")
 	}
-	if _, err := agent.Load(writeDef(t, "apiVersion: v2\nname: a\nharness: pi\n")); err == nil {
+	if _, err := agentfile.Load(writeDef(t, "apiVersion: v2\nname: a\nharness: pi\n")); err == nil {
 		t.Fatal("unknown apiVersion was accepted")
 	}
 }
 
 func TestSecretReferencesArePartOfIdentityNotValues(t *testing.T) {
-	a, err := agent.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:deploy}\n"))
+	a, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:deploy}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := agent.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:deploy}\n"))
+	b, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:deploy}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a.Digest() != b.Digest() {
 		t.Fatal("same reference produced a different identity")
 	}
-	c, err := agent.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:other}\n"))
+	c, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:other}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +300,11 @@ func TestSecretReferencesArePartOfIdentityNotValues(t *testing.T) {
 
 func TestEnvironmentPlacementIsValidated(t *testing.T) {
 	bad := writeDef(t, "name: a\nharness: pi\nenvironments:\n  - {kind: browser, name: web, placement: toaster}\n")
-	if _, err := agent.Load(bad); err == nil {
+	if _, err := agentfile.Load(bad); err == nil {
 		t.Fatal("unknown placement accepted")
 	}
 	ok := writeDef(t, "name: a\nharness: pi\nenvironments:\n  - {kind: browser, name: web, placement: container, image: agent:1, browser: {}}\n")
-	def, err := agent.Load(ok)
+	def, err := agentfile.Load(ok)
 	if err != nil {
 		t.Fatal(err)
 	}
