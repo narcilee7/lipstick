@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -420,3 +421,55 @@ func TestBridgeMissingUpstreamFailsLoudly(t *testing.T) {
 		t.Fatal("expected an error for a missing upstream")
 	}
 }
+
+// Remote harness placement needs an HTTP ingress: the engine cannot dial a
+// local Unix socket, but an ssh reverse tunnel can carry loopback TCP.
+func TestHTTPIngressWithToken(t *testing.T) {
+	reg := registryWithTools(t)
+	srv, err := mcp.New(reg, mcp.Identity{Name: "lipstick", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := mcp.ListenTCP("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { _ = srv.ServeHTTP(ctx, ln, "s3cret") }()
+
+	url := "http://" + ln.Addr().String() + "/mcp"
+	connect := func(token string) (*sdkmcp.ClientSession, error) {
+		transport := &sdkmcp.StreamableClientTransport{
+			Endpoint: url,
+			HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if token != "" {
+					r.Header.Set("Authorization", "Bearer "+token)
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})},
+		}
+		client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "remote", Version: "test"}, nil)
+		return client.Connect(ctx, transport, nil)
+	}
+
+	if _, err := connect(""); err == nil {
+		t.Fatal("connected without a token")
+	}
+	session, err := connect("s3cret")
+	if err != nil {
+		t.Fatalf("connect with token: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	res, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: "echo", Arguments: map[string]any{"msg": "over http"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, ok := res.Content[0].(*sdkmcp.TextContent); !ok || text.Text != "echo: over http" {
+		t.Fatalf("content = %#v", res.Content[0])
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

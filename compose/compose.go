@@ -16,14 +16,19 @@ package compose
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/agentfile"
 	"github.com/lipstick-dev/lipstick/credential"
+	mcpingress "github.com/lipstick-dev/lipstick/gateway/mcp"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
@@ -95,6 +100,13 @@ type Prepared struct {
 	Plan       binder.Plan
 	SocketPath string
 	MCPServers []binder.MCPServer
+	// MCPListener/MCPPort/MCPToken are set for remote placement: the ingress
+	// is served over loopback HTTP and carried to the engine by an ssh
+	// reverse tunnel. The listener is owned by the Prepared until Start
+	// transfers it to the tool plane.
+	MCPListener net.Listener
+	MCPPort     int
+	MCPToken    string
 	// Placement is resolved during Prepare because a remote harness changes
 	// the projection: the local MCP ingress is unreachable from the host.
 	Placement placementDecision
@@ -103,7 +115,7 @@ type Prepared struct {
 // Prepare reads the definition and resources and computes the projection. It
 // touches no files, starts no process and opens no database.
 func Prepare(opts Options) (*Prepared, error) {
-	def, err := agent.Load(opts.AgentDir)
+	def, err := agentfile.Load(opts.AgentDir)
 	if err != nil {
 		return nil, err
 	}
@@ -151,12 +163,34 @@ func Prepare(opts Options) (*Prepared, error) {
 	}
 	socketPath := filepath.Join(os.TempDir(), fmt.Sprintf("lipstick-%d-%d.sock", os.Getpid(), time.Now().UnixNano()%1_000_000))
 
-	var mcpServers []binder.MCPServer
+	var (
+		mcpServers []binder.MCPServer
+		mcpln      net.Listener
+		mcpPort    int
+		mcpToken   string
+	)
 	if placement.kind != agent.PlacementSSH {
 		mcpServers = []binder.MCPServer{{
 			Name:    "lipstick",
 			Command: exe,
 			Args:    []string{"mcp", "--stdio", "--upstream", socketPath},
+		}}
+	} else {
+		// The remote engine cannot reach a Unix socket. Serve the registry
+		// over loopback HTTP; the ssh wrapper forwards the same port back.
+		ln, lerr := mcpingress.ListenTCP("127.0.0.1:0")
+		if lerr != nil {
+			return nil, fmt.Errorf("remote placement: mcp listener: %w", lerr)
+		}
+		mcpln = ln
+		mcpPort = ln.Addr().(*net.TCPAddr).Port
+		mcpToken = randomToken()
+		url := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
+		mcpServers = []binder.MCPServer{{
+			Name:     "lipstick",
+			URL:      url,
+			Headers:  map[string]string{"Authorization": "Bearer " + mcpToken},
+			TokenEnv: "LIPSTICK_MCP_TOKEN",
 		}}
 	}
 	plan, err := binder.Bind(def.Dir, snap, profile,
@@ -171,16 +205,19 @@ func Prepare(opts Options) (*Prepared, error) {
 	}
 
 	return &Prepared{
-		Def:        def,
-		Harness:    harnessName,
-		Snapshot:   snap,
-		Profile:    profile,
-		StateDir:   stateDir,
-		Workspace:  workspace,
-		Plan:       plan,
-		SocketPath: socketPath,
-		MCPServers: mcpServers,
-		Placement:  placement,
+		Def:         def,
+		Harness:     harnessName,
+		Snapshot:    snap,
+		Profile:     profile,
+		StateDir:    stateDir,
+		Workspace:   workspace,
+		Plan:        plan,
+		SocketPath:  socketPath,
+		MCPServers:  mcpServers,
+		Placement:   placement,
+		MCPListener: mcpln,
+		MCPPort:     mcpPort,
+		MCPToken:    mcpToken,
 	}, nil
 }
 
@@ -192,6 +229,7 @@ func Project(ctx context.Context, opts Options) (Projection, error) {
 	if err != nil {
 		return Projection{}, err
 	}
+	defer p.Close()
 	proj := p.Projection()
 	// Resolving the sandbox here means a dry run reports "this would not be
 	// enforceable" instead of looking healthy and failing at spawn time.
@@ -199,7 +237,7 @@ func Project(ctx context.Context, opts Options) (Projection, error) {
 	if err != nil {
 		return Projection{}, err
 	}
-	setup, err = applyPlacement(ctx, setup, p.Def, p.Workspace)
+	setup, err = applyPlacement(ctx, setup, p.Def, p.Workspace, remoteOptions{TunnelPort: p.MCPPort, Token: p.MCPToken})
 	if err != nil {
 		setup.Close()
 		return Projection{}, err
@@ -228,3 +266,20 @@ func (p *Prepared) Projection() Projection {
 //
 // Partial failures unwind in reverse order: a run that cannot start its harness
 // must not leave a memory store, a tool socket or a database open.
+
+// Close releases the remote ingress listener if Start never took it.
+func (p *Prepared) Close() {
+	if p == nil || p.MCPListener == nil {
+		return
+	}
+	_ = p.MCPListener.Close()
+	p.MCPListener = nil
+}
+
+func randomToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "token-fallback"
+	}
+	return hex.EncodeToString(b[:])
+}

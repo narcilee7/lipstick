@@ -40,7 +40,14 @@ type toolPlane struct {
 // The listener is bound synchronously: a harness that starts before the socket
 // exists reports "MCP server unavailable" and the tools silently never exist,
 // which is exactly the failure mode ADR-0010 calls a capability lie.
-func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, extras ...delegateConfig) (*toolPlane, error) {
+// planeTransport selects how the tools reach the harness: a local Unix socket
+// (stdio bridge) or loopback HTTP (carried to a remote engine by ssh -R).
+type planeTransport struct {
+	HTTPListener net.Listener
+	Token        string
+}
+
+func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, transport planeTransport, extras ...delegateConfig) (*toolPlane, error) {
 	built := []environment.Environment{filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,
@@ -97,18 +104,25 @@ func startToolPlane(ctx context.Context, def agent.Definition, workspace, socket
 		plane.names = append(plane.names, binding.Tools()...)
 	}
 
+	srv, err := mcp.New(reg, mcp.Identity{Name: "lipstick", Version: version})
+	if err != nil {
+		return fail(err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	plane.cancel = cancel
+
+	if transport.HTTPListener != nil {
+		plane.listener = transport.HTTPListener
+		plane.socket = "" // nothing to remove
+		go func() { _ = srv.ServeHTTP(runCtx, transport.HTTPListener, transport.Token) }()
+		return plane, nil
+	}
+
 	ln, err := mcp.Listen(socketPath)
 	if err != nil {
 		return fail(err)
 	}
 	plane.listener = ln
-	srv, err := mcp.New(reg, mcp.Identity{Name: "lipstick", Version: version})
-	if err != nil {
-		return fail(err)
-	}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	plane.cancel = cancel
 	go func() {
 		// The accept loop ends when the listener closes; a canceled run is a
 		// normal shutdown, not an error to surface.

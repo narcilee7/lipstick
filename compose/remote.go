@@ -23,14 +23,13 @@ import (
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/ssh"
 	"github.com/lipstick-dev/lipstick/harness"
-	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
 )
 
 // sshWrapper rewrites the harness command into an ssh invocation. The engine
 // is addressed by name (like container placement): the host binary path does
 // not exist on the remote.
-func sshWrapper(cfg *agent.SSHEnvironment, remoteDir string) (harness.ProcessWrapper, error) {
+func sshWrapper(cfg *agent.SSHEnvironment, remoteDir string, remote remoteOptions) (harness.ProcessWrapper, error) {
 	sshBin, err := exec.LookPath("ssh")
 	if err != nil {
 		return nil, fmt.Errorf("placement ssh: ssh client not found: %w", err)
@@ -50,27 +49,36 @@ func sshWrapper(cfg *agent.SSHEnvironment, remoteDir string) (harness.ProcessWra
 	if key := expandHome(cfg.KeyFile); key != "" {
 		base = append(base, "-i", key)
 	}
+	if remote.TunnelPort > 0 {
+		// Remote-loopback port forwarding: the engine reaches the local MCP
+		// HTTP ingress at the same port on its own loopback.
+		base = append(base, "-R", fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", remote.TunnelPort, remote.TunnelPort))
+	}
 	base = append(base, cfg.User+"@"+cfg.Addr, "--")
 
 	return func(cmd *exec.Cmd) (*exec.Cmd, func(), error) {
 		name := filepath.Base(cmd.Path)
-		var remote strings.Builder
-		fmt.Fprintf(&remote, "cd %s && ", shQuote(remoteDir))
-		if len(cmd.Env) > 0 {
-			remote.WriteString("env ")
-			for _, kv := range cmd.Env {
+		var cmdline strings.Builder
+		fmt.Fprintf(&cmdline, "cd %s && ", shQuote(remoteDir))
+		env := append([]string{}, cmd.Env...)
+		if remote.Token != "" {
+			env = append(env, "LIPSTICK_MCP_TOKEN="+remote.Token)
+		}
+		if len(env) > 0 {
+			cmdline.WriteString("env ")
+			for _, kv := range env {
 				if i := strings.IndexByte(kv, '='); i > 0 {
-					fmt.Fprintf(&remote, "%s=%s ", kv[:i], shQuote(kv[i+1:]))
+					fmt.Fprintf(&cmdline, "%s=%s ", kv[:i], shQuote(kv[i+1:]))
 				}
 			}
 		}
-		remote.WriteString(name)
+		cmdline.WriteString(name)
 		for _, arg := range cmd.Args[1:] {
-			remote.WriteString(" ")
-			remote.WriteString(shQuote(arg))
+			cmdline.WriteString(" ")
+			cmdline.WriteString(shQuote(arg))
 		}
 
-		out := exec.Command(sshBin, append(append([]string{}, base...), remote.String())...)
+		out := exec.Command(sshBin, append(append([]string{}, base...), cmdline.String())...)
 		out.Stdin = cmd.Stdin
 		out.Stdout = cmd.Stdout
 		out.Stderr = cmd.Stderr
@@ -120,14 +128,6 @@ func projectRemote(ctx context.Context, cfg *agent.SSHEnvironment, plan binder.P
 		}
 	}
 	return nil
-}
-
-func remoteToolLoss() resource.Item {
-	return resource.Item{
-		Resource:  "tool/lipstick",
-		Placement: resource.PlacementLossy,
-		Note:      "harness placement ssh runs the engine remotely; the MCP ingress is local-only, so the tool catalog is unavailable",
-	}
 }
 
 func shQuote(s string) string {

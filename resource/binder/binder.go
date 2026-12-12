@@ -72,6 +72,10 @@ type Profile struct {
 	// as flags rather than a file (Codex: `-c key=value`). Empty means the
 	// engine has no such mechanism.
 	MCPArg string
+	// MCPHTTPType adds a `"type":"http"` field to the config entry (Claude).
+	// Pi's format is url+headers without a type; an unknown field may be
+	// rejected there.
+	MCPHTTPType bool
 	// MCPNote is an engine-specific caveat printed with the placement, e.g.
 	// Pi only reading project config in trusted projects.
 	MCPNote string
@@ -105,6 +109,8 @@ func Profiles() map[string]Profile {
 				"deny":  {"--permission-mode", "dontAsk"},
 			},
 			MCPFile: ".mcp.json",
+			// Claude's .mcp.json marks non-stdio transports explicitly.
+			MCPHTTPType: true,
 		},
 		"pi": {
 			Harness:     "pi",
@@ -179,6 +185,14 @@ type MCPServer struct {
 	Command string
 	Args    []string
 	Env     map[string]string
+	// URL declares a Streamable HTTP server instead of a stdio command.
+	URL string
+	// Headers are sent with HTTP requests (file-based engines render them
+	// into the config; Codex uses TokenEnv instead).
+	Headers map[string]string
+	// TokenEnv names an environment variable carrying a bearer token, for
+	// engines (Codex) that reference a token by env rather than by header.
+	TokenEnv string
 }
 
 // WithMCPServers asks the binder to declare these servers for engines that
@@ -478,10 +492,17 @@ func placeMCP(p Profile, plan *Plan, servers []MCPServer, strict bool) {
 	// Codex-style engines take servers as config overrides on argv.
 	if p.MCPArg != "" {
 		for _, srv := range servers {
-			if srv.Name == "" || srv.Command == "" {
+			if srv.Name == "" || (srv.Command == "" && srv.URL == "") {
 				continue
 			}
 			key := "mcp_servers." + srv.Name
+			if srv.URL != "" {
+				plan.Args = append(plan.Args, p.MCPArg, key+".url="+tomlString(srv.URL))
+				if srv.TokenEnv != "" {
+					plan.Args = append(plan.Args, p.MCPArg, key+".bearer_token_env_var="+tomlString(srv.TokenEnv))
+				}
+				continue
+			}
 			plan.Args = append(plan.Args, p.MCPArg, key+".command="+tomlString(srv.Command))
 			if len(srv.Args) > 0 {
 				plan.Args = append(plan.Args, p.MCPArg, key+".args="+tomlArray(srv.Args))
@@ -494,15 +515,29 @@ func placeMCP(p Profile, plan *Plan, servers []MCPServer, strict bool) {
 	}
 
 	type entry struct {
-		Command string            `json:"command"`
+		Type    string            `json:"type,omitempty"`
+		Command string            `json:"command,omitempty"`
 		Args    []string          `json:"args,omitempty"`
 		Env     map[string]string `json:"env,omitempty"`
+		URL     string            `json:"url,omitempty"`
+		Headers map[string]string `json:"headers,omitempty"`
 	}
 	file := struct {
 		Servers map[string]entry `json:"mcpServers"`
 	}{Servers: make(map[string]entry, len(servers))}
 	for _, s := range servers {
-		if s.Name == "" || s.Command == "" {
+		if s.Name == "" {
+			continue
+		}
+		if s.URL != "" {
+			e := entry{URL: s.URL, Headers: s.Headers}
+			if p.MCPHTTPType {
+				e.Type = "http"
+			}
+			file.Servers[s.Name] = e
+			continue
+		}
+		if s.Command == "" {
 			continue
 		}
 		file.Servers[s.Name] = entry{Command: s.Command, Args: s.Args, Env: s.Env}

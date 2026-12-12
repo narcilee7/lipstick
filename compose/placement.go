@@ -60,9 +60,16 @@ func resolvePlacement(def agent.Definition) (placementDecision, error) {
 	return out, nil
 }
 
+// remoteOptions carry the loopback MCP ingress to a remote engine: the port is
+// forwarded back through ssh and the token guards the tunneled endpoint.
+type remoteOptions struct {
+	TunnelPort int
+	Token      string
+}
+
 // applyPlacement turns the decision into a process wrapper, reusing the
 // container sandbox backend (the harness is just another process inside it).
-func applyPlacement(ctx context.Context, setup sandboxSetup, def agent.Definition, workspace string) (sandboxSetup, error) {
+func applyPlacement(ctx context.Context, setup sandboxSetup, def agent.Definition, workspace string, remote remoteOptions) (sandboxSetup, error) {
 	decision, err := resolvePlacement(def)
 	if err != nil {
 		return setup, err
@@ -72,7 +79,7 @@ func applyPlacement(ctx context.Context, setup sandboxSetup, def agent.Definitio
 			return setup, fmt.Errorf("sandbox enforcement %q conflicts with harness placement ssh: "+
 				"a local sandbox cannot wrap a remote process", setup.kind)
 		}
-		wrap, err := sshWrapper(decision.ssh, decision.ssh.Root)
+		wrap, err := sshWrapper(decision.ssh, decision.ssh.Root, remote)
 		if err != nil {
 			return setup, err
 		}

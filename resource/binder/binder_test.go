@@ -34,6 +34,12 @@ func writeFile(t *testing.T, root, rel, content string) {
 	}
 }
 
+func snapDir(t *testing.T) string {
+	t.Helper()
+	dir, _ := load(t)
+	return dir
+}
+
 func load(t *testing.T) (string, resource.Snapshot) {
 	t.Helper()
 	dir := definition(t)
@@ -413,5 +419,72 @@ func TestMCPServersDeclaredPerEngine(t *testing.T) {
 	}
 	if item := findItem(plan.Report.Items, "tool/lipstick"); item == nil || item.Placement != resource.PlacementEmulated {
 		t.Fatalf("report item = %+v", item)
+	}
+}
+
+// Remote placement declares the MCP server over HTTP: Claude marks the
+// transport, Pi uses url+headers without a type, Codex takes a url plus an
+// environment-variable bearer token.
+func TestMCPHTTPServersPerEngine(t *testing.T) {
+	dir := snapDir(t)
+	_, snap := load(t)
+	servers := []binder.MCPServer{{
+		Name:     "lipstick",
+		URL:      "http://127.0.0.1:7777/mcp",
+		Headers:  map[string]string{"Authorization": "Bearer t"},
+		TokenEnv: "LIPSTICK_MCP_TOKEN",
+	}}
+
+	claude, _ := binder.ProfileFor("claude")
+	plan, err := binder.Bind(dir, snap, claude, binder.WithMCPServers(servers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, ok := fileOf(plan, ".mcp.json")
+	if !ok {
+		t.Fatal("no claude mcp config")
+	}
+	var claudeCfg struct {
+		Servers map[string]struct {
+			Type    string            `json:"type"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(file.Content, &claudeCfg); err != nil {
+		t.Fatal(err)
+	}
+	entry := claudeCfg.Servers["lipstick"]
+	if entry.Type != "http" || entry.URL != "http://127.0.0.1:7777/mcp" || entry.Headers["Authorization"] != "Bearer t" {
+		t.Fatalf("claude entry = %+v", entry)
+	}
+
+	pi, _ := binder.ProfileFor("pi")
+	plan, err = binder.Bind(dir, snap, pi, binder.WithMCPServers(servers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pifile, ok := fileOf(plan, ".pi/mcp.json")
+	if !ok {
+		t.Fatal("no pi mcp config")
+	}
+	if strings.Contains(string(pifile.Content), `"type"`) {
+		t.Fatalf("pi config has a type field: %s", pifile.Content)
+	}
+	if !strings.Contains(string(pifile.Content), "http://127.0.0.1:7777/mcp") {
+		t.Fatalf("pi config = %s", pifile.Content)
+	}
+
+	codex, _ := binder.ProfileFor("codex")
+	plan, err = binder.Bind(dir, snap, codex, binder.WithMCPServers(servers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(plan.Args, " ")
+	if !strings.Contains(args, `mcp_servers.lipstick.url="http://127.0.0.1:7777/mcp"`) {
+		t.Fatalf("codex args = %s", args)
+	}
+	if !strings.Contains(args, `mcp_servers.lipstick.bearer_token_env_var="LIPSTICK_MCP_TOKEN"`) {
+		t.Fatalf("codex args = %s", args)
 	}
 }

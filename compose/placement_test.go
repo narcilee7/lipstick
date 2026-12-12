@@ -3,6 +3,7 @@ package compose
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,7 +55,7 @@ func TestPlacementConflictsWithHostSandbox(t *testing.T) {
 		{Kind: agent.EnvBrowser, Name: "web", Placement: agent.PlacementContainer, Image: "agent:1"},
 	}}
 	hostSetup := sandboxSetup{kind: "host", close: func() {}}
-	if _, err := applyPlacement(context.Background(), hostSetup, def, t.TempDir()); err == nil {
+	if _, err := applyPlacement(context.Background(), hostSetup, def, t.TempDir(), remoteOptions{}); err == nil {
 		t.Fatal("container placement nested inside host enforcement accepted")
 	}
 }
@@ -64,7 +65,7 @@ func TestPlacementContainerBuildsWrapper(t *testing.T) {
 	def := agent.Definition{Environments: []agent.Environment{
 		{Kind: agent.EnvBrowser, Name: "web", Placement: agent.PlacementContainer, Image: "curlimages/curl:8.10.1"},
 	}}
-	setup, err := applyPlacement(context.Background(), sandboxSetup{close: func() {}}, def, t.TempDir())
+	setup, err := applyPlacement(context.Background(), sandboxSetup{close: func() {}}, def, t.TempDir(), remoteOptions{})
 	if errors.Is(err, sandbox.ErrUnavailable) {
 		t.Skipf("container runtime unavailable: %v", err)
 	}
@@ -100,7 +101,7 @@ func TestSSHPlacementRewritesHarnessToSSH(t *testing.T) {
 		t.Fatalf("decision = %+v", decision)
 	}
 
-	setup, err := applyPlacement(context.Background(), sandboxSetup{kind: "harness", close: func() {}}, sshDef(), "/local/ws")
+	setup, err := applyPlacement(context.Background(), sandboxSetup{kind: "harness", close: func() {}}, sshDef(), "/local/ws", remoteOptions{TunnelPort: 7777, Token: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,13 +110,19 @@ func TestSSHPlacementRewritesHarnessToSSH(t *testing.T) {
 		t.Fatalf("setup = %+v", setup)
 	}
 
-	cmd, cleanup, err := setup.wrap(exec.Command("/opt/homebrew/bin/claude", "--output-format", "stream-json"))
+	inner := exec.Command("/opt/homebrew/bin/claude", "--output-format", "stream-json")
+	inner.Env = []string{"A=B"}
+	cmd, cleanup, err := setup.wrap(inner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	joined := strings.Join(cmd.Args, " ")
-	for _, want := range []string{"ssh", "deploy@bastion:22", "cd '/srv/app'", "claude '--output-format' 'stream-json'"} {
+	for _, want := range []string{
+		"ssh", "-R", "127.0.0.1:7777:127.0.0.1:7777", "deploy@bastion:22",
+		"cd '/srv/app'", "env A='B' LIPSTICK_MCP_TOKEN='t'",
+		"claude '--output-format' 'stream-json'",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("ssh argv missing %q: %s", want, joined)
 		}
@@ -123,14 +130,14 @@ func TestSSHPlacementRewritesHarnessToSSH(t *testing.T) {
 }
 
 func TestSSHPlacementConflictsWithHostSandbox(t *testing.T) {
-	if _, err := applyPlacement(context.Background(), sandboxSetup{kind: "host", close: func() {}}, sshDef(), "/local"); err == nil {
+	if _, err := applyPlacement(context.Background(), sandboxSetup{kind: "host", close: func() {}}, sshDef(), "/local", remoteOptions{}); err == nil {
 		t.Fatal("host sandbox wrapped a remote harness")
 	}
 }
 
-func TestSSHPlacementDropsMCPFromProjection(t *testing.T) {
-	// Remote placement ignores MCP servers: the local ingress cannot be
-	// reached from the host.
+func TestSSHPlacementServesMCPOverHTTP(t *testing.T) {
+	// Remote placement cannot use a local Unix socket, but it can carry a
+	// loopback HTTP ingress through the ssh tunnel.
 	dir := t.TempDir()
 	content := "name: remote\nharness: claude\nenvironments:\n  - kind: ssh\n    name: prod\n    placement: ssh\n    ssh: {addr: 'bastion:22', user: deploy, key_file: /keys/id, root: /srv/app}\n"
 	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte(content), 0o644); err != nil {
@@ -140,10 +147,14 @@ func TestSSHPlacementDropsMCPFromProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prep.MCPServers) != 0 {
-		t.Fatalf("mcp servers for remote placement = %+v", prep.MCPServers)
-	}
+	defer prep.Close()
 	if prep.Placement.kind != agent.PlacementSSH {
 		t.Fatalf("prepared placement = %+v", prep.Placement)
+	}
+	if len(prep.MCPServers) != 1 || prep.MCPServers[0].URL == "" || prep.MCPToken == "" {
+		t.Fatalf("remote mcp servers = %+v", prep.MCPServers)
+	}
+	if want := fmt.Sprintf("http://127.0.0.1:%d/mcp", prep.MCPPort); prep.MCPServers[0].URL != want {
+		t.Fatalf("url = %q, want %q", prep.MCPServers[0].URL, want)
 	}
 }
