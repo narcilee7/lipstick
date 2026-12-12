@@ -136,17 +136,17 @@ Rollback(ctx, revision) error
 - `Forget` / `Withhold` / `Purge` / `Release` / `Rollback` 全部经过 Authorizer；
 - 测试覆盖 revision、rollback、redaction、group forget、withhold/release、incognito、capture 不复活已删除内容、时序 supersede。
 
-**P1**
+**P1（已落地）**
 
-1. summary + facts 两层（Dreaming 产出）；
-2. FTS5/BM25；recency 排序；
-3. 评测集与 report。
+1. summary + facts 两层：`Consolidation.Summary` / `Consolidation.Facts`，Dreaming 写入 `KindSummary` / `KindFact`，并在注入时用 summary+facts 替代被覆盖的 raw daily；
+2. 检索：BM25 + 30-day recency decay（`SearchOptions.RecencyHalfLife` / `Now`）；FTS5 仍可作为 storage 后端的可选实现，core 不依赖 SQL；
+3. 评测：`memory/eval_test.go`（currency、control、poison、pack audit、recency）与 `BenchmarkMemorySearch`。
 
-**P2**
+**P2（已落地）**
 
-1. `VectorIndex` 可选后端（write-through、可从 ledger 重建、quarantine 永不入索引）；
-2. 可选的实体/时序图（DISCERN 风格）；
-3. memory pack 审计（MADE 风格）。
+1. `memory/vector`：`Embedder` / `Index` 端口、`FlatIndex`、确定性 `HashEmbedder`（测试/本地）；`WithSemanticIndex` 写穿索引、`ReindexSemantic` 从 ledger 重建、Forget/Purge/Erase 级联；
+2. `memory/graph.go`：lineage（supersedes/derived_from）、entity timeline、path timeline、related；实体由 host / dreaming 提供，不做模型抽取；
+3. `memory/pack.go`：`BuildPack` + `Pack.Audit`（source/trust/order/exclusions），供生成前审计 memory pack。
 
 ## 7. 结论
 
