@@ -3,10 +3,9 @@ package pi
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"sync"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/runwatch"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
@@ -31,13 +30,11 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 		return nil, piError(resp)
 	}
 
-	h := newRunHandle(s.rt)
+	h := runwatch.Start(s.rt.bus, s.rt.exited)
 	if disposition(resp.Data) == "handled" {
 		// An extension consumed the prompt; no run was started.
-		h.finish(harness.RunResult{StopReason: "handled"}, nil)
-		return h, nil
+		h.Finish(harness.RunResult{StopReason: "handled"}, nil)
 	}
-	h.start()
 	return h, nil
 }
 
@@ -82,83 +79,4 @@ func disposition(data json.RawMessage) string {
 		return ""
 	}
 	return d.Disposition
-}
-
-var errProcessExited = errors.New("pi: process exited")
-
-// runHandle pumps broker events into the consumer channel until the turn
-// completes (agent_end -> EventTurnCompleted), the session ends, or the
-// process exits.
-type runHandle struct {
-	rt     *runtime
-	sub    chan protocol.Event
-	events chan protocol.Event
-	done   chan struct{}
-
-	mu     sync.Once
-	result harness.RunResult
-	err    error
-}
-
-func newRunHandle(rt *runtime) *runHandle {
-	h := &runHandle{
-		rt:     rt,
-		sub:    rt.broker.subscribe(),
-		events: make(chan protocol.Event, 64),
-		done:   make(chan struct{}),
-	}
-	return h
-}
-
-func (h *runHandle) start() {
-	go h.pump()
-}
-
-func (h *runHandle) Events() <-chan protocol.Event { return h.events }
-
-func (h *runHandle) Wait() (harness.RunResult, error) {
-	<-h.done
-	return h.result, h.err
-}
-
-func (h *runHandle) Cancel(ctx context.Context) error {
-	// Pi resolves aborts naturally with agent_end; no wire-level cancel.
-	return nil
-}
-
-func (h *runHandle) pump() {
-	defer close(h.events)
-	for {
-		select {
-		case ev, ok := <-h.sub:
-			if !ok {
-				h.finish(harness.RunResult{}, errProcessExited)
-				return
-			}
-			h.events <- ev
-			if ev.Type == protocol.EventTurnCompleted {
-				h.finish(harness.RunResult{StopReason: "stop"}, nil)
-				return
-			}
-		case <-h.rt.exited:
-			for {
-				select {
-				case ev := <-h.sub:
-					h.events <- ev
-				default:
-					h.finish(harness.RunResult{}, errProcessExited)
-					return
-				}
-			}
-		}
-	}
-}
-
-func (h *runHandle) finish(result harness.RunResult, err error) {
-	h.mu.Do(func() {
-		h.result = result
-		h.err = err
-		h.rt.broker.unsubscribe(h.sub)
-		close(h.done)
-	})
 }

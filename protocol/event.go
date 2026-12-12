@@ -15,6 +15,9 @@ const (
 	EventError            EventType = "error"
 	EventUsage            EventType = "usage"
 	EventSessionState     EventType = "session_state"
+	// EventAudit records gateway traffic and edge decisions. It is durable:
+	// "all inbound and outbound I/O is recorded in the event log".
+	EventAudit EventType = "audit"
 
 	EventTextDelta    EventType = "text_delta"
 	EventThoughtDelta EventType = "thought_delta"
@@ -117,6 +120,12 @@ type UsagePayload struct {
 	CostUSD      float64
 }
 
+// ProgressPayload is a heartbeat from long-running activity (command
+// output streams, tool progress).
+type ProgressPayload struct {
+	Message string
+}
+
 type SessionStateKind string
 
 const (
@@ -132,4 +141,14 @@ type SessionStatePayload struct {
 
 type TextDeltaPayload struct {
 	Delta string
+}
+
+// AuditPayload is one gateway audit record: channel traffic, edge decisions.
+type AuditPayload struct {
+	Kind      string // "inbound" | "outbound" | "authn" | "authz" | "pairing"
+	Principal string
+	Channel   string
+	Surface   string
+	Outcome   string // "ok" | "denied" | "queued" | "expired" | ...
+	Detail    string
 }

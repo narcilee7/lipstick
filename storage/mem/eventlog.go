@@ -2,7 +2,6 @@ package mem
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -11,7 +10,9 @@ import (
 
 var _ storage.EventLog = (*EventLog)(nil)
 
-var errNotFound = errors.New("mem: not found")
+// errNotFound is the backend's spelling of storage.ErrNotFound; ports must not
+// leak backend-specific sentinels, so callers always compare against storage.
+var errNotFound = storage.ErrNotFound
 
 type EventLog struct {
 	mu     sync.Mutex

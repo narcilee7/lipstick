@@ -62,8 +62,15 @@ fmt-check:
 	@echo "gofmt: ok"
 
 tidy:
-	$(GO) mod tidy
-	@git diff --quiet -- go.mod go.sum || { echo "go.mod/go.sum changed by go mod tidy"; exit 1; }
+	@tmp=$$(mktemp -d); cp go.mod "$$tmp/go.mod"; cp go.sum "$$tmp/go.sum" 2>/dev/null || true; \
+	$(GO) mod tidy; \
+	if ! diff -q "$$tmp/go.mod" go.mod >/dev/null; then \
+		echo "go mod tidy changed go.mod:"; diff "$$tmp/go.mod" go.mod; rm -rf "$$tmp"; exit 1; \
+	fi; \
+	if ! diff -q "$$tmp/go.sum" go.sum >/dev/null 2>&1; then \
+		echo "go mod tidy changed go.sum"; rm -rf "$$tmp"; exit 1; \
+	fi; \
+	rm -rf "$$tmp"; echo "tidy: ok"
 
 clean:
 	$(GO) clean
