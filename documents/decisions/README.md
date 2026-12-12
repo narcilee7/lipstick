@@ -31,3 +31,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0024](./0024-environments-and-amendment.md) | 环境即 driver：browser/ssh/mcp 声明、Computer Use 走 Playwright MCP、修正案走 Codex 原生字段 | accepted |
 | [0025](./0025-composition-core.md) | 组合核心提升为根包 `compose`（+ `state`）：框架可嵌入，表面只做适配 | accepted |
 | [0026](./0026-event-model-v2.md) | 事件模型 v2：`turn_id`/`step`/`caused_by` + `context` 预算与 input tokens，持久化且向后兼容 | accepted |
+| [0027](./0027-policy-engine.md) | PolicyEngine：规则 → mode → 人工升级的单一决策点，driver 与所有表面共用一个 broker | accepted |

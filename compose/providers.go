@@ -25,17 +25,27 @@ func knownHarnesses() []string {
 }
 
 // newProvider builds the driver for an engine. This is the one place the
-// pipeline knows concrete drivers; everything else talks to harness.Provider.
-func newProvider(name, binary string) (harness.Provider, error) {
+// composition layer knows concrete drivers; everything else talks to
+// harness.Provider. approval is the engine's decision point; drivers that do
+// not intercept approvals ignore it.
+func newProvider(name, binary string, approval approvalHandler) (harness.Provider, error) {
 	switch name {
 	case "fake":
 		return fake.New(), nil
 	case "pi":
 		return pi.New(pi.Options{Path: binary}), nil
 	case "claude":
-		return claude.New(claude.Options{Path: binary}), nil
+		opts := claude.Options{Path: binary}
+		if approval != nil {
+			opts.Approval = approval
+		}
+		return claude.New(opts), nil
 	case "codex":
-		return codex.New(codex.Options{Path: binary}), nil
+		opts := codex.Options{Path: binary}
+		if approval != nil {
+			opts.ApprovalHandler = codex.ApprovalHandler(approval)
+		}
+		return codex.New(opts), nil
 	default:
 		return nil, fmt.Errorf("unknown harness %q (known: %s)", name, strings.Join(knownHarnesses(), ", "))
 	}

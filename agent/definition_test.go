@@ -227,3 +227,34 @@ func TestInvalidEnvironmentsAreRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalPolicyParsedAndDigested(t *testing.T) {
+	dir := writeDef(t, `
+name: ruled
+harness: pi
+approvals: ask
+approval_policy:
+  allow: ["git status", "make test"]
+  deny: ["rm -rf"]
+`)
+	def, err := agent.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.ApprovalPolicy == nil || len(def.ApprovalPolicy.Deny) != 1 {
+		t.Fatalf("policy = %+v", def.ApprovalPolicy)
+	}
+
+	plain, err := agent.Load(writeDef(t, "name: ruled\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == plain.Digest() {
+		t.Fatal("digest ignored the approval policy")
+	}
+
+	bad := writeDef(t, "name: ruled\nharness: pi\napproval_policy:\n  allow: [\"\"]\n")
+	if _, err := agent.Load(bad); err == nil {
+		t.Fatal("empty policy prefix was accepted")
+	}
+}

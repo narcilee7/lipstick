@@ -38,6 +38,19 @@ const (
 	ApprovalsAllow ApprovalsMode = "allow"
 )
 
+// ApprovalPolicy is the deterministic rule layer over Approvals.
+//
+// Matching is prefix-based on the command/tool title a human would see, which
+// is the only stable thing across engines (Codex sends a command line, tools
+// send a title). Entries are literal prefixes, not regexes: a policy language
+// nobody can read is a policy nobody can audit.
+type ApprovalPolicy struct {
+	// Allow lists title prefixes that may run without asking.
+	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
+	// Deny lists title prefixes refused without asking. Deny wins over allow.
+	Deny []string `yaml:"deny,omitempty" json:"deny,omitempty"`
+}
+
 // Isolation modes.
 const (
 	// IsolationAmbient (default) lets the engine load its own configuration:
@@ -68,6 +81,9 @@ type Definition struct {
 	Env map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 	// Approvals is the default boundary for this agent.
 	Approvals ApprovalsMode `yaml:"approvals,omitempty" json:"approvals,omitempty"`
+	// ApprovalPolicy refines that boundary with deterministic rules. Rules
+	// run before the mode, and deny beats allow (ADR-0027).
+	ApprovalPolicy *ApprovalPolicy `yaml:"approval_policy,omitempty" json:"approval_policy,omitempty"`
 	// Isolation trades the engine's ambient configuration against
 	// determinism. See IsolationAmbient / IsolationStrict.
 	Isolation string `yaml:"isolation,omitempty" json:"isolation,omitempty"`
@@ -166,6 +182,13 @@ func (d Definition) Validate() error {
 	if err := ValidateEnvironments(d.Environments); err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
+	if d.ApprovalPolicy != nil {
+		for _, p := range append(append([]string{}, d.ApprovalPolicy.Allow...), d.ApprovalPolicy.Deny...) {
+			if strings.TrimSpace(p) == "" {
+				return errors.New("agent: approval_policy entries must not be empty")
+			}
+		}
+	}
 	return nil
 }
 
@@ -209,6 +232,11 @@ func (d Definition) Digest() string {
 	if len(d.Environments) > 0 {
 		if data, err := json.Marshal(d.Environments); err == nil {
 			fmt.Fprintf(h, "environments:%s\n", data)
+		}
+	}
+	if d.ApprovalPolicy != nil {
+		if data, err := json.Marshal(d.ApprovalPolicy); err == nil {
+			fmt.Fprintf(h, "approval_policy:%s\n", data)
 		}
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))

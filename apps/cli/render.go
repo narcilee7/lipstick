@@ -1,8 +1,9 @@
 package main
 
-// Terminal presentation: how a pipeline run looks on a terminal. Nothing here
-// decides what runs; it only reads the run's event stream and answers approvals
-// through the pipeline's session handle.
+// Terminal presentation: how a fresh compose run looks on a terminal. Nothing
+// here decides whether an action is allowed — that is the policy engine's job
+// (ADR-0027). The terminal is only the escalation surface: when a request
+// reaches it, a human answers.
 
 import (
 	"bufio"
@@ -11,8 +12,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
-	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -47,8 +48,7 @@ func (r runner) describe(proj compose.Projection) error {
 	return nil
 }
 
-// pump renders the session's event stream until the turn completes, answering
-// approvals as they arrive.
+// pump renders the session's event stream until the turn completes.
 func (r runner) pump(ctx context.Context, sess *compose.Session) error {
 	reader := bufio.NewReader(r.In)
 	for {
@@ -59,47 +59,86 @@ func (r runner) pump(ctx context.Context, sess *compose.Session) error {
 			if !ok {
 				return nil
 			}
-			switch ev.Type {
-			case protocol.EventTextDelta:
-				if p, ok := ev.Payload.(protocol.TextDeltaPayload); ok {
-					fmt.Fprint(r.Out, p.Delta)
-				}
-			case protocol.EventThoughtDelta:
-				// Reasoning streams are not part of the answer; keep the
-				// transcript clean unless the terminal asks for them.
-			case protocol.EventApprovalRequest:
-				req, _ := ev.Payload.(protocol.ApprovalRequestPayload)
-				r.answerApproval(ctx, sess, reader, req)
-			case protocol.EventTurnCompleted:
-				fmt.Fprintln(r.Out)
-				return nil
-			case protocol.EventError:
-				if p, ok := ev.Payload.(protocol.ErrorPayload); ok {
-					return fmt.Errorf("run failed: %s", p.Message)
-				}
-				return errors.New("run failed")
+			if stop, err := r.handleEvent(ctx, sess, reader, ev); stop {
+				return err
 			}
 		}
 	}
 }
 
-// answerApproval applies the definition's boundary and asks the human otherwise.
+// handleEvent renders one event. stop reports that the turn is over.
+func (r runner) handleEvent(ctx context.Context, sess *compose.Session, reader *bufio.Reader, ev protocol.Event) (stop bool, err error) {
+	switch ev.Type {
+	case protocol.EventTextDelta:
+		if p, ok := ev.Payload.(protocol.TextDeltaPayload); ok {
+			fmt.Fprint(r.Out, p.Delta)
+		}
+	case protocol.EventThoughtDelta:
+		// Reasoning streams are not part of the answer; keep the transcript
+		// clean unless the terminal asks for them.
+	case protocol.EventApprovalRequest:
+		req, _ := protocol.PayloadAs[protocol.ApprovalRequestPayload](ev)
+		// The policy engine may have decided without a human (rule or the
+		// definition's mode). If the matching resolution is right behind the
+		// request, asking would be a prompt for something already allowed.
+		resolved, done, herr := r.awaitAutoDecision(ctx, sess, reader, req.ApprovalID)
+		if done {
+			return true, herr
+		}
+		if !resolved {
+			r.answerApproval(ctx, sess, reader, req)
+		}
+	case protocol.EventTurnCompleted:
+		fmt.Fprintln(r.Out)
+		return true, nil
+	case protocol.EventError:
+		if p, ok := protocol.PayloadAs[protocol.ErrorPayload](ev); ok {
+			return true, fmt.Errorf("run failed: %s", p.Message)
+		}
+		return true, errors.New("run failed")
+	}
+	return false, nil
+}
+
+// awaitAutoDecision gives a synchronous policy decision a brief window to
+// arrive before a human is asked. Events read while waiting are rendered
+// normally; only a resolution for this approval short-circuits the prompt.
+func (r runner) awaitAutoDecision(ctx context.Context, sess *compose.Session, reader *bufio.Reader, approvalID string) (resolved, stop bool, err error) {
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, true, ctx.Err()
+		case <-timer.C:
+			return false, false, nil
+		case ev, ok := <-sess.Events:
+			if !ok {
+				return false, true, nil
+			}
+			if ev.Type == protocol.EventApprovalResolved {
+				if p, ok := protocol.PayloadAs[protocol.ApprovalResolvedPayload](ev); ok && p.ApprovalID == approvalID {
+					return true, false, nil
+				}
+			}
+			if done, herr := r.handleEvent(ctx, sess, reader, ev); done {
+				return false, true, herr
+			}
+		}
+	}
+}
+
+// answerApproval asks the human and forwards the decision.
 func (r runner) answerApproval(ctx context.Context, sess *compose.Session, reader *bufio.Reader, req protocol.ApprovalRequestPayload) {
-	decision := decide(sess.Definition.ApprovalsMode(), r.Err, reader, req)
+	decision := askDecision(r.Err, reader, req)
 	if err := sess.Resolve(ctx, req.ApprovalID, decision, "terminal"); err != nil {
 		fmt.Fprintf(r.Err, "resolve approval: %v\n", err)
 	}
 }
 
-// decide is the terminal's approval policy, split out so it can be tested
-// without a live session.
-func decide(mode agent.ApprovalsMode, errw io.Writer, reader *bufio.Reader, req protocol.ApprovalRequestPayload) protocol.ApprovalDecision {
-	switch mode {
-	case agent.ApprovalsAllow:
-		return protocol.DecisionAllowOnce
-	case agent.ApprovalsDeny:
-		return protocol.DecisionDeny
-	}
+// askDecision is the terminal's escalation prompt. It carries no policy: the
+// engine or the human decides, never this function.
+func askDecision(errw io.Writer, reader *bufio.Reader, req protocol.ApprovalRequestPayload) protocol.ApprovalDecision {
 	fmt.Fprintf(errw, "\napproval required: %s\nallow? [y]es / [a]lways / [N]o: ", req.Title)
 	line, _ := reader.ReadString('\n')
 	switch strings.ToLower(strings.TrimSpace(line)) {

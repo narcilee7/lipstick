@@ -14,16 +14,19 @@ import (
 
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/internal/probe"
+	"github.com/lipstick-dev/lipstick/protocol"
 )
 
 type Options struct {
 	Path string // claude binary; defaults to "claude" resolved via PATH
 	Args []string
+	// Approval answers the CLI's permission requests (can_use_tool). Nil
+	// denies them: an approval surface that silently allows would be worse
+	// than none.
+	Approval func(ctx context.Context, req protocol.ApprovalRequestPayload) protocol.ApprovalDecision
 }
 
-// capabilities is what this driver actually wires. It never surfaces approval
-// frames, so the claim is "none", not "observe": a host planning an approval
-// surface around this driver would wait forever.
+// capabilities is what this driver actually wires.
 var capabilities = harness.CapabilitySet{
 	Streaming:          true,
 	SessionResume:      true,
@@ -31,7 +34,10 @@ var capabilities = harness.CapabilitySet{
 	CustomTools:        true,   // MCP servers via the workspace .mcp.json the binder writes
 	SkillInjection:     true,   // native: .claude/skills/<name>/SKILL.md
 	CustomSystemPrompt: true,   // --append-system-prompt
-	Approval:           "none",
+	// The CLI hands permission decisions back over stream-json
+	// (control_request / can_use_tool) once the host declares support, so the
+	// decision is ours to make.
+	Approval: "intercept",
 }
 
 func New(opts Options) harness.Provider {

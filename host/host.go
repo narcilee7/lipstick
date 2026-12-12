@@ -67,6 +67,10 @@ type Config struct {
 	// once, when the runtime starts; per-session enforcement is a driver-level
 	// (harness-internal) concern for engines that share one process.
 	Wrap harness.ProcessWrapper
+	// Approvals, when set, is the broker shared by the driver's approval
+	// handler and Session.Resolve. Compose sets it so the policy engine and
+	// the surfaces answer through one instance; nil creates a private broker.
+	Approvals *Broker
 	// MaxQueue is the per-session backlog for turns submitted while a run is
 	// active. Defaults to 8.
 	MaxQueue int
@@ -140,11 +144,15 @@ func New(cfg Config) (*Host, error) {
 	if cfg.OnError == nil {
 		cfg.OnError = func(error) {}
 	}
+	broker := cfg.Approvals
+	if broker == nil {
+		broker = NewBroker()
+	}
 	h := &Host{
 		cfg:       cfg,
 		sessions:  make(map[string]*Session),
 		bus:       eventbus.New(),
-		approvals: NewBroker(),
+		approvals: broker,
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	return h, nil

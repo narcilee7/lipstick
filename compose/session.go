@@ -90,7 +90,10 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		return nil, werr
 	}
 
-	provider, err := newProvider(p.Harness, opts.Binary)
+	// One broker is shared by the driver's decision path and by every surface
+	// that answers through Session.Resolve.
+	broker := host.NewBroker()
+	provider, err := newProvider(p.Harness, opts.Binary, approvalEngine(p.Def, broker))
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +121,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	cfg := host.Config{
 		Provider:        provider,
+		Approvals:       broker,
 		AgentInstanceID: p.Def.Name,
 		WorkDir:         p.Workspace,
 		Env:             p.Def.Env,

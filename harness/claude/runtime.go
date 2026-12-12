@@ -3,13 +3,17 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/internal/eventbus"
 	"github.com/lipstick-dev/lipstick/internal/process"
 	"github.com/lipstick-dev/lipstick/internal/transport"
+	"github.com/lipstick-dev/lipstick/protocol"
 )
 
 type runtime struct {
@@ -34,6 +38,11 @@ type runtime struct {
 
 	mu        sync.Mutex
 	sessionID string
+	// pending routes control_response frames back to their caller. Claude
+	// blocks its turn until a permission request is answered, so these must be
+	// correlated rather than fired and forgotten.
+	pending map[string]chan json.RawMessage
+	nextCtl atomic.Int64
 }
 
 func newRuntime(opts Options, cwd string) *runtime {
@@ -44,6 +53,7 @@ func newRuntime(opts Options, cwd string) *runtime {
 		caps:    capabilities,
 		bus:     eventbus.New(),
 		exited:  make(chan struct{}),
+		pending: make(map[string]chan json.RawMessage),
 	}
 	rt.spawnFn = rt.spawnReal
 	return rt
@@ -87,6 +97,10 @@ func (r *runtime) spawn(extraArgs ...string) error {
 	r.bus = eventbus.New()
 	r.exited = make(chan struct{})
 	go r.readLoop(stdout)
+	// Declare host-side control support. Without this the CLI answers its own
+	// permission prompts (measured: it denies instead of asking us), which is
+	// why Approval was "none" before.
+	r.declareControls()
 	go func() {
 		// The child's exit status is surfaced through the closed bus and
 		// r.exited; the error itself has no caller to serve here.
@@ -146,6 +160,9 @@ func (r *runtime) readLoop(stdout io.Reader) {
 		if err := dec.Decode(&raw); err != nil {
 			return
 		}
+		if handled := r.handleControl(raw); handled {
+			continue
+		}
 		if evs := convertMessage(raw, r.captureSessionID, r.version, r.caps); len(evs) > 0 {
 			for _, ev := range evs {
 				r.bus.Publish(ev)
@@ -173,3 +190,160 @@ func (r *runtime) currentSessionID() string {
 
 var _ harness.Runtime = (*runtime)(nil)
 var _ harness.Resumable = (*runtime)(nil)
+
+// --- control channel (stream-json control_request / control_response) ---
+//
+// The CLI keeps permission decisions to itself unless the host declares that it
+// can answer them. Declaring is an `initialize` control request; afterwards a
+// tool that needs permission arrives as a `can_use_tool` request and the turn
+// blocks until we reply. That is the difference between Approval "none" and
+// "intercept".
+
+// controlFrame is the envelope both directions share.
+type controlFrame struct {
+	Type      string          `json:"type"`
+	RequestID string          `json:"request_id,omitempty"`
+	Request   json.RawMessage `json:"request,omitempty"`
+	Response  json.RawMessage `json:"response,omitempty"`
+}
+
+// inferControlResult carries the subtype and correlation id of a response.
+type inferControlResult struct {
+	Subtype   string          `json:"subtype"`
+	RequestID string          `json:"request_id"`
+	Response  json.RawMessage `json:"response,omitempty"`
+	Error     string          `json:"error,omitempty"`
+}
+
+// declareControls announces host-side control support and waits briefly for the
+// acknowledgement.
+//
+// The wait is bounded on purpose: older CLIs ignore the request, and a start
+// that blocks forever because a peer stayed silent is worse than one that falls
+// back to engine-decided permissions.
+func (r *runtime) declareControls() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = r.control(ctx, "initialize", map[string]any{})
+}
+
+// control sends one control request and waits for its response.
+func (r *runtime) control(ctx context.Context, subtype string, request any) (json.RawMessage, error) {
+	id := fmt.Sprintf("lip-ctl-%d", r.nextCtl.Add(1))
+	ch := make(chan json.RawMessage, 1)
+	r.mu.Lock()
+	r.pending[id] = ch
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.pending, id)
+		r.mu.Unlock()
+	}()
+
+	fields := map[string]any{"subtype": subtype}
+	if m, ok := request.(map[string]any); ok {
+		for k, v := range m {
+			fields[k] = v
+		}
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.write(controlFrame{Type: "control_request", RequestID: id, Request: body}); err != nil {
+		return nil, err
+	}
+	select {
+	case raw := <-ch:
+		return raw, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-r.exited:
+		return nil, io.EOF
+	}
+}
+
+// handleControl consumes control frames and reports whether the message was one.
+func (r *runtime) handleControl(raw json.RawMessage) bool {
+	var kind struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &kind); err != nil {
+		return false
+	}
+	switch kind.Type {
+	case "control_response":
+		var frame struct {
+			Response inferControlResult `json:"response"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			return true
+		}
+		r.mu.Lock()
+		ch, ok := r.pending[frame.Response.RequestID]
+		r.mu.Unlock()
+		if ok {
+			select {
+			case ch <- frame.Response.Response:
+			default:
+			}
+		}
+		return true
+	case "control_request":
+		var frame controlFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			return true
+		}
+		go r.answerControl(frame)
+		return true
+	default:
+		return false
+	}
+}
+
+// answerControl replies to a permission request. Unknown subtypes are left
+// unanswered on purpose: the SDK does the same for requests addressed to a
+// different host, and inventing a reply could approve something by accident.
+func (r *runtime) answerControl(frame controlFrame) {
+	var req struct {
+		Subtype  string          `json:"subtype"`
+		ToolName string          `json:"tool_name"`
+		Input    json.RawMessage `json:"input"`
+	}
+	if err := json.Unmarshal(frame.Request, &req); err != nil {
+		return
+	}
+	if req.Subtype != "can_use_tool" {
+		return
+	}
+
+	decision := protocol.DecisionDeny
+	if r.opts.Approval != nil {
+		decision = r.opts.Approval(context.Background(), protocol.ApprovalRequestPayload{
+			ApprovalID: frame.RequestID,
+			Kind:       protocol.ApprovalToolCall,
+			Title:      req.ToolName,
+			Detail:     req.Input,
+		})
+	}
+	result := map[string]any{"behavior": "deny", "message": "denied by policy"}
+	switch decision {
+	case protocol.DecisionAllow, protocol.DecisionAllowOnce, protocol.DecisionAllowSession:
+		result = map[string]any{"behavior": "allow"}
+	case protocol.DecisionCancel:
+		result = map[string]any{"behavior": "deny", "message": "canceled by the user"}
+	}
+
+	body, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	_ = r.write(map[string]any{
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "success",
+			"request_id": frame.RequestID,
+			"response":   json.RawMessage(body),
+		},
+	})
+}

@@ -19,18 +19,20 @@ import (
 type fakeCLI struct {
 	t *testing.T
 
-	args   chan []string        // spawn arguments, one entry per spawn
-	input  chan json.RawMessage // decoded stdin lines from the driver
-	feedW  *io.PipeWriter       // test writes stdout lines here
-	waitCh chan struct{}        // closed by the test to make wait() return
+	args    chan []string        // spawn arguments, one entry per spawn
+	input   chan json.RawMessage // decoded stdin lines from the driver
+	control chan json.RawMessage // control_request frames, auto-acked unless a test replaces this
+	feedW   *io.PipeWriter       // test writes stdout lines here
+	waitCh  chan struct{}        // closed by the test to make wait() return
 }
 
 func newFakeCLI(t *testing.T) *fakeCLI {
 	return &fakeCLI{
-		t:      t,
-		args:   make(chan []string, 8),
-		input:  make(chan json.RawMessage, 32),
-		waitCh: make(chan struct{}),
+		t:       t,
+		args:    make(chan []string, 8),
+		input:   make(chan json.RawMessage, 32),
+		control: make(chan json.RawMessage, 8),
+		waitCh:  make(chan struct{}),
 	}
 }
 
@@ -47,6 +49,25 @@ func (f *fakeCLI) spawn(extraArgs []string) (io.WriteCloser, io.Reader, func() e
 			var raw json.RawMessage
 			if err := dec.Decode(&raw); err != nil {
 				return
+			}
+			// The driver declares host-side control support on spawn and waits
+			// for an ack (bounded). Acknowledge here so tests exercise the
+			// turn, not the handshake; the frame is kept for assertions.
+			var head struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+			}
+			_ = json.Unmarshal(raw, &head)
+			if head.Type == "control_request" {
+				f.control <- raw
+				resp, _ := json.Marshal(map[string]any{
+					"type": "control_response",
+					"response": map[string]any{
+						"subtype": "success", "request_id": head.RequestID, "response": map[string]any{},
+					},
+				})
+				_, _ = respW.Write(append(resp, '\n'))
+				continue
 			}
 			f.input <- raw
 		}
@@ -290,8 +311,10 @@ func TestCapabilitiesMatchWiring(t *testing.T) {
 	if capabilities.SessionFork {
 		t.Fatal("claims session fork without Forkable")
 	}
-	if capabilities.Approval != "none" && capabilities.Approval != "" {
-		t.Fatal("claims an approval surface this driver does not surface")
+	// The driver now answers can_use_tool over the control channel, so the
+	// claim must be "intercept" and TestApprovalIntercepted proves it.
+	if capabilities.Approval != "intercept" {
+		t.Fatalf("approval claim = %q, want intercept", capabilities.Approval)
 	}
 	if !capabilities.SessionResume {
 		t.Fatal("under-claims resume, which the driver implements")
@@ -316,5 +339,144 @@ func TestSystemInitCarriesVersionAndCaps(t *testing.T) {
 	}
 	if !p.Capabilities["streaming"] || p.Capabilities["session_fork"] {
 		t.Fatalf("capability snapshot = %v", p.Capabilities)
+	}
+}
+
+// The driver must hand permission decisions to the host, not to the engine: the
+// turn blocks until we answer, so a wrong reply silently approves a tool call.
+func TestApprovalIntercepted(t *testing.T) {
+	cli := newFakeCLI(t)
+	granted := make(chan protocol.ApprovalRequestPayload, 1)
+	rt := newRuntime(Options{
+		Path: "claude",
+		Approval: func(_ context.Context, req protocol.ApprovalRequestPayload) protocol.ApprovalDecision {
+			granted <- req
+			return protocol.DecisionAllowOnce
+		},
+	}, "/work")
+	rt.spawnFn = cli.spawn
+	if err := rt.spawn(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The handshake happened at spawn and was auto-acked by the fake CLI.
+	select {
+	case raw := <-cli.control:
+		var frame struct {
+			Request struct {
+				Subtype string `json:"subtype"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Request.Subtype != "initialize" {
+			t.Fatalf("first control request = %q, want initialize", frame.Request.Subtype)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("driver never declared control support")
+	}
+
+	sess, err := rt.NewSession(context.Background(), harness.SessionSpec{ID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := sess.Run(context.Background(), protocol.Input{Messages: []protocol.Message{{
+		Role: "user", Content: []protocol.Block{{Type: protocol.BlockText, Text: "go"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Cancel(context.Background()) }()
+
+	// The engine asks; the driver must consult the host.
+	cli.send(t, `{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`)
+
+	select {
+	case req := <-granted:
+		if req.ApprovalID != "perm-1" || req.Title != "Bash" {
+			t.Fatalf("approval request = %+v", req)
+		}
+		if string(req.Detail) != `{"command":"ls"}` {
+			t.Fatalf("detail = %s", req.Detail)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("host was never consulted about the permission request")
+	}
+
+	// And the decision must go back on the wire, addressed to the request id.
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case raw := <-cli.input:
+			var frame struct {
+				Type     string `json:"type"`
+				Response struct {
+					Subtype   string `json:"subtype"`
+					RequestID string `json:"request_id"`
+					Response  struct {
+						Behavior string `json:"behavior"`
+					} `json:"response"`
+				} `json:"response"`
+			}
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				continue
+			}
+			if frame.Type != "control_response" {
+				continue
+			}
+			if frame.Response.RequestID != "perm-1" {
+				t.Fatalf("response for %q, want perm-1", frame.Response.RequestID)
+			}
+			if frame.Response.Response.Behavior != "allow" {
+				t.Fatalf("behavior = %q, want allow", frame.Response.Response.Behavior)
+			}
+			return
+		case <-deadline:
+			t.Fatal("driver never answered the permission request")
+		}
+	}
+}
+
+// Without a handler the driver must deny: silence is not consent.
+func TestApprovalWithoutHandlerDenies(t *testing.T) {
+	cli := newFakeCLI(t)
+	rt := newTestRuntime(cli)
+	sess, err := rt.NewSession(context.Background(), harness.SessionSpec{ID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := sess.Run(context.Background(), protocol.Input{Messages: []protocol.Message{{
+		Role: "user", Content: []protocol.Block{{Type: protocol.BlockText, Text: "go"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = run.Cancel(context.Background()) }()
+
+	cli.send(t, `{"type":"control_request","request_id":"perm-2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}`)
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case raw := <-cli.input:
+			var frame struct {
+				Type     string `json:"type"`
+				Response struct {
+					RequestID string `json:"request_id"`
+					Response  struct {
+						Behavior string `json:"behavior"`
+					} `json:"response"`
+				} `json:"response"`
+			}
+			if err := json.Unmarshal(raw, &frame); err != nil || frame.Type != "control_response" {
+				continue
+			}
+			if frame.Response.Response.Behavior != "deny" {
+				t.Fatalf("behavior = %q, want deny", frame.Response.Response.Behavior)
+			}
+			return
+		case <-deadline:
+			t.Fatal("driver never answered the permission request")
+		}
 	}
 }
