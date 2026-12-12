@@ -68,6 +68,13 @@ func (r *runtime) argv(extraArgs []string) []string {
 		"--output-format", "stream-json",
 		"--verbose",
 	}, extraArgs...)
+	// NOTE: --permission-prompts host is deliberately NOT passed yet. With it
+	// the CLI still decides permission prompts itself (measured on 2.1.318:
+	// MCP tool use is denied with "you haven't granted it yet" and no
+	// can_use_tool request is emitted), so enabling it would only change
+	// behavior without giving us the decision. The control-channel code below
+	// stays as the groundwork: the handshake and the reply shape match the
+	// official SDK, so the day the CLI routes, this driver works.
 	return append(args, r.opts.Args...)
 }
 
@@ -224,7 +231,15 @@ type inferControlResult struct {
 func (r *runtime) declareControls() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, _ = r.control(ctx, "initialize", map[string]any{})
+	// The payload mirrors what the official SDK announces. An empty object was
+	// accepted silently but left the CLI treating it as a non-host, which is
+	// why permission prompts still never reached us.
+	_, _ = r.control(ctx, "initialize", map[string]any{
+		"hooks":                 map[string]any{},
+		"sdkMcpServers":         []any{},
+		"sdkMcpServerConfigs":   map[string]any{},
+		"sdkMcpServerManifests": map[string]any{},
+	})
 }
 
 // control sends one control request and waits for its response.

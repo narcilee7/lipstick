@@ -34,10 +34,13 @@ var capabilities = harness.CapabilitySet{
 	CustomTools:        true,   // MCP servers via the workspace .mcp.json the binder writes
 	SkillInjection:     true,   // native: .claude/skills/<name>/SKILL.md
 	CustomSystemPrompt: true,   // --append-system-prompt
-	// The CLI hands permission decisions back over stream-json
-	// (control_request / can_use_tool) once the host declares support, so the
-	// decision is ours to make.
-	Approval: "intercept",
+	// The driver implements the intercept path (control_request /
+	// can_use_tool), and it is unit-tested against a stub peer — but the real
+	// CLI does not route MCP tool permissions to us: with --permission-prompts
+	// host and a declared control channel, claude 2.1.318 still answers
+	// "you haven't granted it yet" and never emits can_use_tool. Claiming
+	// intercept would promise a decision point that never fires.
+	Approval: "none",
 }
 
 func New(opts Options) harness.Provider {

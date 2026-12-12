@@ -313,10 +313,11 @@ func TestCapabilitiesMatchWiring(t *testing.T) {
 	if capabilities.SessionFork {
 		t.Fatal("claims session fork without Forkable")
 	}
-	// The driver now answers can_use_tool over the control channel, so the
-	// claim must be "intercept" and TestApprovalIntercepted proves it.
-	if capabilities.Approval != "intercept" {
-		t.Fatalf("approval claim = %q, want intercept", capabilities.Approval)
+	// The intercept path exists and is tested (TestApprovalIntercepted), but
+	// the real CLI does not route permissions to it, so the public claim stays
+	// "none". Under-claiming is recoverable; over-claiming misleads callers.
+	if capabilities.Approval != "none" && capabilities.Approval != "" {
+		t.Fatalf("approval claim = %q, want none (unproven end to end)", capabilities.Approval)
 	}
 	if !capabilities.SessionResume {
 		t.Fatal("under-claims resume, which the driver implements")
