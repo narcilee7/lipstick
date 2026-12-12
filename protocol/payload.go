@@ -71,3 +71,28 @@ func (ev Event) TypedPayload() (any, error) {
 	}
 	return UnmarshalPayload(ev.Type, ev.Raw)
 }
+
+// PayloadAs decodes an event payload into T. It accepts both shapes a consumer
+// can see: the live one (the concrete struct or a pointer to it) and the
+// replayed one (JSON in Raw, reconstructed by TypedPayload). Callers therefore
+// never branch on whether an event came from a running driver or from the log.
+func PayloadAs[T any](ev Event) (T, bool) {
+	var out T
+
+	p, err := ev.TypedPayload()
+	if err != nil || p == nil {
+		return out, false
+	}
+	if v, ok := p.(T); ok {
+		return v, true
+	}
+
+	data, err := json.Marshal(p)
+	if err != nil {
+		return out, false
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, false
+	}
+	return out, true
+}

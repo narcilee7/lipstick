@@ -155,3 +155,27 @@ func TestEventEnvelopeTags(t *testing.T) {
 		}
 	}
 }
+
+// PayloadAs must accept the three shapes a consumer can encounter: a live
+// value, a live pointer (drivers build pointers), and a replayed event that only
+// carries Raw JSON.
+func TestPayloadAs(t *testing.T) {
+	live := Event{Type: EventTextDelta, Payload: TextDeltaPayload{Delta: "a"}}
+	if p, ok := PayloadAs[TextDeltaPayload](live); !ok || p.Delta != "a" {
+		t.Fatalf("value payload = %+v, %v", p, ok)
+	}
+
+	ptr := Event{Type: EventTextDelta, Payload: &TextDeltaPayload{Delta: "b"}}
+	if p, ok := PayloadAs[TextDeltaPayload](ptr); !ok || p.Delta != "b" {
+		t.Fatalf("pointer payload = %+v, %v", p, ok)
+	}
+
+	raw, err := MarshalPayload(TextDeltaPayload{Delta: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := Event{Type: EventTextDelta, Raw: raw}
+	if p, ok := PayloadAs[TextDeltaPayload](replayed); !ok || p.Delta != "c" {
+		t.Fatalf("replayed payload = %+v, %v", p, ok)
+	}
+}

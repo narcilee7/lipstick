@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §2/§13
+- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §2/§13；TUI 组件的归属后来由 [ADR-0008](./0008-tui-components.md) 修订为根目录 `components/`
 
 ## 背景
 

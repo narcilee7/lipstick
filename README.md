@@ -12,6 +12,7 @@ The composable agent framework. Any harness, any environment, any interface.
 
 ```
 apps/cli/     # CLI + TUI binary（lipstick run / serve / doctor ...）
+components/   # 可复用 TUI 组件（theme/transcript/composer/approval/status/tui）
 ```
 
 ## 开发
@@ -38,6 +39,7 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 - **Gateway 契约层**：`channel`（双工 Channel 契约 + 能力梯度 + 共享 conformance）、`channel/terminal|telegram|feishu`（薄适配器，SDK 组合）、`gateway`（确定性路由、出站降级队列、审批生命周期）、`gateway/edge`（pairing / allowlist / 审计）。
 - **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、BM25+recency、summary/facts、lineage graph、可选 vector index、pack audit、`memory_search/get/write` 工具）。
 - **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
+- **TUI 组件层**：`components/`（[README](components/README.md)）——事件→时间线投影、审批面板、输入、状态栏与根模型，组合 Bubble Tea v2 / Bubbles / Lipgloss / Glamour，无 TTY 可测（[ADR-0008](documents/decisions/0008-tui-components.md)）。
 - **存储**：`storage`（按聚合拆分的端口 + 显式事务）、`storage/mem`、`storage/sqlite`（GORM 管元数据、事件日志显式 SQL、goose 迁移，纯 Go 无 cgo），全部跑同一套 conformance。
 
 > 自研边界见 [ADR-0003](documents/decisions/0003-compose-not-build.md)：契约与治理自研，传输与平台适配复用成熟 SDK。
