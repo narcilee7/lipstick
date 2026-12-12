@@ -258,3 +258,41 @@ approval_policy:
 		t.Fatal("empty policy prefix was accepted")
 	}
 }
+
+func TestAPIVersionIsValidatedAndHashed(t *testing.T) {
+	v1, err := agent.Load(writeDef(t, "apiVersion: v1\nname: a\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	implicit, err := agent.Load(writeDef(t, "name: a\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1.Digest() != implicit.Digest() {
+		t.Fatal("explicit v1 and implicit v1 should be the same identity")
+	}
+	if _, err := agent.Load(writeDef(t, "apiVersion: v2\nname: a\nharness: pi\n")); err == nil {
+		t.Fatal("unknown apiVersion was accepted")
+	}
+}
+
+func TestSecretReferencesArePartOfIdentityNotValues(t *testing.T) {
+	a, err := agent.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:deploy}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := agent.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:deploy}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Digest() != b.Digest() {
+		t.Fatal("same reference produced a different identity")
+	}
+	c, err := agent.Load(writeDef(t, "name: a\nharness: pi\nenv:\n  TOKEN: ${secret:other}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Digest() == c.Digest() {
+		t.Fatal("digest ignored which secret is referenced")
+	}
+}

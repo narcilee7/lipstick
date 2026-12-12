@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/harness/conformance"
 	"github.com/lipstick-dev/lipstick/internal/transcript"
 	"github.com/lipstick-dev/lipstick/internal/transport"
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -308,6 +309,7 @@ func (nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (nopWriteCloser) Close() error                { return nil }
 
 func TestCapabilitiesMatchWiring(t *testing.T) {
+	conformance.VerifyClaims(t, capabilities, newRuntime(Options{Path: "claude"}, "/work"), &session{rt: newRuntime(Options{Path: "claude"}, "/work")})
 	if capabilities.SessionFork {
 		t.Fatal("claims session fork without Forkable")
 	}

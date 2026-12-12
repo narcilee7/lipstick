@@ -79,46 +79,10 @@ func (e *env) Open(ctx context.Context, _ environment.SessionSpec) (environment.
 	if err != nil {
 		return nil, fmt.Errorf("browser: create session dir: %w", err)
 	}
-
-	var allocCtx context.Context
-	var cancelAlloc context.CancelFunc
-	if e.opts.CDPURL != "" {
-		allocCtx, cancelAlloc = remote.NewAllocator(ctx, e.opts.CDPURL)
-	} else {
-		execPath := e.opts.ExecPath
-		if execPath == "" {
-			execPath, err = DetectChrome()
-			if err != nil {
-				_ = os.RemoveAll(workDir)
-				return nil, err
-			}
-		}
-		opts := append(chromedp.DefaultExecAllocatorOptions[:],
-			chromedp.Flag("disable-gpu", true),
-			chromedp.ExecPath(execPath),
-		)
-		if e.opts.Visible {
-			opts = append(opts, chromedp.VisibleWindow)
-		}
-		if e.opts.NoSandbox {
-			opts = append(opts, chromedp.NoSandbox)
-		}
-		allocCtx, cancelAlloc = chromedp.NewExecAllocator(ctx, opts...)
-	}
-	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
-
-	s := &session{
-		env:           e,
-		workDir:       workDir,
-		browserCtx:    browserCtx,
-		cancelAlloc:   cancelAlloc,
-		cancelBrowser: cancelBrowser,
-	}
-	if _, err := chromedp.Run(browserCtx, chromedp.Navigate("about:blank")); err != nil {
-		_ = s.Close(context.Background())
-		return nil, fmt.Errorf("browser: start session: %w", err)
-	}
-	return s, nil
+	// The browser is started on first use, not on Open: a session that only
+	// talks to the filesystem must not pay for (or fail because of) Chrome,
+	// and the tool set is registered before any page exists.
+	return &session{env: e, workDir: workDir}, nil
 }
 
 func (e *env) Close(_ context.Context) error {
@@ -129,30 +93,86 @@ func (e *env) Close(_ context.Context) error {
 }
 
 type session struct {
-	env           *env
-	workDir       string
+	env     *env
+	workDir string
+
+	mu            sync.Mutex
+	closed        bool
+	started       bool
+	startErr      error
 	browserCtx    context.Context
 	cancelAlloc   context.CancelFunc
 	cancelBrowser context.CancelFunc
-
-	mu     sync.Mutex
-	closed bool
 }
 
-func (s *session) WorkDir() string { return s.workDir }
-
-func (s *session) checkOpen() (context.Context, error) {
+// ensureStarted launches (or attaches to) Chrome and opens a blank page. It
+// runs once; a failure is cached so repeated tool calls do not retry a broken
+// browser on every invocation.
+func (s *session) ensureStarted(ctx context.Context) (context.Context, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, environment.ErrClosed
 	}
-	return s.browserCtx, nil
+	if s.started {
+		return s.browserCtx, nil
+	}
+	if s.startErr != nil {
+		return nil, s.startErr
+	}
+
+	var allocCtx context.Context
+	var cancelAlloc context.CancelFunc
+	if s.env.opts.CDPURL != "" {
+		allocCtx, cancelAlloc = remote.NewAllocator(ctx, s.env.opts.CDPURL)
+	} else {
+		execPath := s.env.opts.ExecPath
+		if execPath == "" {
+			execPath, s.startErr = DetectChrome()
+			if s.startErr != nil {
+				return nil, s.startErr
+			}
+		}
+		opts := append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.Flag("disable-gpu", true),
+			chromedp.ExecPath(execPath),
+		)
+		if s.env.opts.Visible {
+			opts = append(opts, chromedp.VisibleWindow)
+		}
+		if s.env.opts.NoSandbox {
+			opts = append(opts, chromedp.NoSandbox)
+		}
+		allocCtx, cancelAlloc = chromedp.NewExecAllocator(ctx, opts...)
+	}
+	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+	if _, err := chromedp.Run(browserCtx, chromedp.Navigate("about:blank")); err != nil {
+		cancelBrowser()
+		cancelAlloc()
+		s.startErr = fmt.Errorf("browser: start: %w", err)
+		return nil, s.startErr
+	}
+	s.browserCtx = browserCtx
+	s.cancelAlloc = cancelAlloc
+	s.cancelBrowser = cancelBrowser
+	s.started = true
+	return browserCtx, nil
+}
+
+func (s *session) WorkDir() string { return s.workDir }
+
+// checkOpen returns the browser context, starting Chrome if this is the first
+// use. Handlers translate the error into an in-band tool failure.
+func (s *session) checkOpen(ctx context.Context) (context.Context, error) {
+	return s.ensureStarted(ctx)
 }
 
 func (s *session) ToolSources(ctx context.Context) ([]environment.ToolSource, error) {
-	if _, err := s.checkOpen(); err != nil {
-		return nil, err
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, environment.ErrClosed
 	}
 	return nil, ctx.Err()
 }
@@ -164,15 +184,24 @@ func (s *session) Close(_ context.Context) error {
 		return nil
 	}
 	s.closed = true
+	browserCtx := s.browserCtx
 	cancelBrowser := s.cancelBrowser
 	cancelAlloc := s.cancelAlloc
+	started := s.started
 	workDir := s.workDir
 	s.mu.Unlock()
 
-	// Wait for Chrome to shut down cleanly before removing its user-data dir.
-	waitErr := chromedp.Cancel(s.browserCtx)
-	cancelBrowser()
-	cancelAlloc()
+	var waitErr error
+	if started {
+		// Wait for Chrome to shut down cleanly before removing its data dir.
+		waitErr = chromedp.Cancel(browserCtx)
+	}
+	if cancelBrowser != nil {
+		cancelBrowser()
+	}
+	if cancelAlloc != nil {
+		cancelAlloc()
+	}
 	return errors.Join(waitErr, os.RemoveAll(workDir))
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/assembly"
+	"github.com/lipstick-dev/lipstick/credential"
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/host"
 	"github.com/lipstick-dev/lipstick/memory"
@@ -102,6 +103,21 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	// scope in, capture what the agent wrote back out. It is also the source
 	// the per-turn context provider retrieves from, so continuity and retrieval
 	// come from the same store instead of two half-loops.
+	// Secrets are resolved here, at the boundary where the definition becomes
+	// a running process: the definition holds references, never values, and
+	// the digest therefore does not change when a token rotates.
+	secrets := opts.Credentials
+	if secrets == nil {
+		secrets, err = credential.OpenFile(state.CredentialsPath(p.StateDir))
+		if err != nil {
+			return nil, err
+		}
+	}
+	agentEnv, err := credential.ResolveMap(ctx, p.Def.Env, secrets)
+	if err != nil {
+		return nil, fmt.Errorf("agent env: %w", err)
+	}
+
 	memStore := opts.Memory
 	if memStore == nil {
 		memStore, err = memory.Open(filepath.Join(p.StateDir, "memory", state.Sanitize(p.Def.Name)))
@@ -124,7 +140,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Approvals:       broker,
 		AgentInstanceID: p.Def.Name,
 		WorkDir:         p.Workspace,
-		Env:             p.Def.Env,
+		Env:             agentEnv,
 		// Definition-level engine arguments (--bare, --append-system-prompt,
 		// ...) belong to the harness process: Pi and Codex run one process for
 		// every session, so they cannot vary per session.
@@ -168,7 +184,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, delegateConfig{
+	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, delegateConfig{
 		Command:       opts.DelegateAgent,
 		Events:        eventLog,
 		ParentSession: sessionID,
@@ -190,7 +206,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	spec := harness.SessionSpec{
 		WorkDir:         p.Workspace,
-		Env:             p.Def.Env,
+		Env:             agentEnv,
 		Args:            p.Plan.Args,
 		SystemPrompt:    p.Plan.SystemPrompt,
 		ResourcesDigest: p.Snapshot.Digest,

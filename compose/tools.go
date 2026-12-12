@@ -17,6 +17,7 @@ import (
 
 	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/capability"
+	"github.com/lipstick-dev/lipstick/credential"
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/filesystem"
 	"github.com/lipstick-dev/lipstick/gateway/mcp"
@@ -39,13 +40,13 @@ type toolPlane struct {
 // The listener is bound synchronously: a harness that starts before the socket
 // exists reports "MCP server unavailable" and the tools silently never exist,
 // which is exactly the failure mode ADR-0010 calls a capability lie.
-func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, extras ...delegateConfig) (*toolPlane, error) {
+func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, extras ...delegateConfig) (*toolPlane, error) {
 	built := []environment.Environment{filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,
 		ToolPrefix: "ws",
 	})}
-	declared, err := buildEnvironments(def)
+	declared, err := buildEnvironments(def, secrets)
 	if err != nil {
 		return nil, err
 	}

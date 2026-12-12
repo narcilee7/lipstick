@@ -25,6 +25,17 @@ import (
 // Definition file names, in lookup order.
 var definitionFiles = []string{"agent.yaml", "agent.yml", "agent.json"}
 
+// APIVersionV1 is the current definition schema version.
+const APIVersionV1 = "v1"
+
+// SchemaVersion returns the effective apiVersion (empty means v1).
+func (d Definition) SchemaVersion() string {
+	if d.APIVersion == "" {
+		return APIVersionV1
+	}
+	return d.APIVersion
+}
+
 // ApprovalsMode is the definition-level default for the approval boundary.
 // It constrains consequences, not paths, so it belongs in the definition.
 type ApprovalsMode string
@@ -66,6 +77,10 @@ const (
 
 // Definition is one agent.
 type Definition struct {
+	// APIVersion pins the definition schema. Empty means "v1" (the only
+	// version so far); an unknown version fails to load rather than being
+	// interpreted with the wrong field semantics.
+	APIVersion string `yaml:"apiVersion,omitempty" json:"apiVersion,omitempty"`
 	// Name identifies the agent across sessions and harnesses.
 	Name string `yaml:"name" json:"name"`
 	// Harness is the engine that runs it (pi, codex, claude, fake).
@@ -156,6 +171,11 @@ func (d Definition) Validate() error {
 	if d.Name == "" {
 		return errors.New("agent: name is required")
 	}
+	switch d.APIVersion {
+	case "", APIVersionV1:
+	default:
+		return fmt.Errorf("agent: unknown apiVersion %q (want %q)", d.APIVersion, APIVersionV1)
+	}
 	if d.Harness == "" {
 		return errors.New("agent: harness is required")
 	}
@@ -214,8 +234,8 @@ func (d Definition) ApprovalsMode() ApprovalsMode {
 // unanswerable the moment the definition is edited.
 func (d Definition) Digest() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "name=%s\nharness=%s\nmodel=%s\nworkspace=%s\napprovals=%s\nisolation=%s\n",
-		d.Name, d.Harness, d.Model, d.Workspace, d.ApprovalsMode(), d.IsolationMode())
+	fmt.Fprintf(h, "api=%s\nname=%s\nharness=%s\nmodel=%s\nworkspace=%s\napprovals=%s\nisolation=%s\n",
+		d.SchemaVersion(), d.Name, d.Harness, d.Model, d.Workspace, d.ApprovalsMode(), d.IsolationMode())
 	keys := make([]string, 0, len(d.Env))
 	for k := range d.Env {
 		keys = append(keys, k)

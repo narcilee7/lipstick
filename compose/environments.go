@@ -9,18 +9,20 @@ package compose
 // default). lipstick does not re-implement screenshots or input dispatch.
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/credential"
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/browser"
 	"github.com/lipstick-dev/lipstick/environment/ssh"
 	"github.com/lipstick-dev/lipstick/environment/toolsource"
 )
 
-func buildEnvironments(def agent.Definition) ([]environment.Environment, error) {
+func buildEnvironments(def agent.Definition, secrets credential.Store) ([]environment.Environment, error) {
 	out := make([]environment.Environment, 0, len(def.Environments))
 	for _, decl := range def.Environments {
 		name := decl.EffectiveName()
@@ -60,9 +62,13 @@ func buildEnvironments(def agent.Definition) ([]environment.Environment, error) 
 			}))
 
 		case agent.EnvMCP:
+			mcpEnv, err := credential.ResolveMap(context.Background(), decl.MCP.Env, secrets)
+			if err != nil {
+				return nil, fmt.Errorf("environment %q: %w", name, err)
+			}
 			out = append(out, toolsource.New(toolsource.Options{
 				Name:   name,
-				Source: mcpSource(name, decl.MCP),
+				Source: mcpSource(name, decl.MCP, mcpEnv),
 			}))
 
 		case agent.EnvComputer:
@@ -82,7 +88,7 @@ func buildEnvironments(def agent.Definition) ([]environment.Environment, error) 
 	return out, nil
 }
 
-func mcpSource(name string, cfg *agent.MCPEnvironment) environment.ToolSource {
+func mcpSource(name string, cfg *agent.MCPEnvironment, env map[string]string) environment.ToolSource {
 	transport := cfg.Transport
 	if transport == "" {
 		transport = "stdio"
@@ -91,7 +97,7 @@ func mcpSource(name string, cfg *agent.MCPEnvironment) environment.ToolSource {
 		Name:      name,
 		Transport: transport,
 		Command:   cfg.Command,
-		Env:       cfg.Env,
+		Env:       env,
 		Endpoint:  cfg.Endpoint,
 		Headers:   cfg.Headers,
 	}

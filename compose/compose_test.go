@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/compose"
+	"github.com/lipstick-dev/lipstick/credential"
 	"github.com/lipstick-dev/lipstick/protocol"
+	statelayout "github.com/lipstick-dev/lipstick/state"
 	"github.com/lipstick-dev/lipstick/storage/sqlite"
 )
 
@@ -268,5 +270,32 @@ func TestLossyEngineAppearsInProjection(t *testing.T) {
 	report := prep.Projection().Report.String()
 	if !strings.Contains(report, "skill/review") || !strings.Contains(report, "lossy") {
 		t.Fatalf("report = %q", report)
+	}
+}
+
+func TestStartRequiresReferencedSecrets(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	write(t, dir, "agent.yaml", "name: secretive\nharness: fake\nenv:\n  TOKEN: ${secret:DEPLOY}\n")
+	stateDir := t.TempDir()
+	opts := compose.Options{AgentDir: dir, StateDir: stateDir}
+
+	if _, err := compose.StartNew(ctx, opts); err == nil || !strings.Contains(err.Error(), "credential") {
+		t.Fatalf("missing secret err = %v", err)
+	}
+
+	store, err := credential.OpenFile(statelayout.CredentialsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(ctx, "DEPLOY", "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := compose.StartNew(ctx, opts)
+	if err != nil {
+		t.Fatalf("start with secret: %v", err)
+	}
+	if err := sess.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

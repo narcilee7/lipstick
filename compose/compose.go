@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/credential"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
@@ -63,6 +64,10 @@ type Options struct {
 	// NoRecord disables the turn recorder. Background maintenance runs
 	// (dreaming) must not append their own prompts to the agent's memory.
 	NoRecord bool
+
+	// Credentials overrides the local file store (embedders, tests). Nil uses
+	// <state>/credentials.json.
+	Credentials credential.Store
 }
 
 // Projection is the answer to "what would this run do", with no side effects.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/harness/conformance"
 	"github.com/lipstick-dev/lipstick/internal/transcript"
 	"github.com/lipstick-dev/lipstick/internal/transport"
 	"github.com/lipstick-dev/lipstick/protocol"
@@ -351,6 +352,7 @@ func TestNewSessionUsesSessionWorkspace(t *testing.T) {
 }
 
 func TestCapabilitiesMatchWiring(t *testing.T) {
+	conformance.VerifyClaims(t, capabilities, newRuntime("/work", nil), &session{rt: newRuntime("/work", nil), threadID: "t"})
 	if capabilities.SessionFork {
 		if _, ok := any(&runtime{}).(harness.Forkable); !ok {
 			t.Fatal("claims session fork without Forkable")

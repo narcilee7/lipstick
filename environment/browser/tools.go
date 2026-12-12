@@ -85,9 +85,9 @@ func (s *session) toolNavigate(ctx context.Context, raw json.RawMessage) (*capab
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return capability.Errorf("invalid arguments: %v", err), nil
 	}
-	bctx, err := s.checkOpen()
+	bctx, err := s.checkOpen(ctx)
 	if err != nil {
-		return nil, err
+		return capability.Errorf("browser unavailable: %v", err), nil
 	}
 	if runErr := chromedp.Do(bctx,
 		chromedp.Navigate(in.URL),
@@ -116,9 +116,9 @@ func (s *session) toolSnapshot(ctx context.Context, raw json.RawMessage) (*capab
 	if in.MaxChars <= 0 {
 		in.MaxChars = 8000
 	}
-	bctx, err := s.checkOpen()
+	bctx, err := s.checkOpen(ctx)
 	if err != nil {
-		return nil, err
+		return capability.Errorf("browser unavailable: %v", err), nil
 	}
 	text, err := chromedp.Run(bctx, chromedp.Evaluate[string](`document.body ? document.body.innerText : ""`))
 	if err != nil {
@@ -137,9 +137,9 @@ func (s *session) toolClick(ctx context.Context, raw json.RawMessage) (*capabili
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return capability.Errorf("invalid arguments: %v", err), nil
 	}
-	bctx, err := s.checkOpen()
+	bctx, err := s.checkOpen(ctx)
 	if err != nil {
-		return nil, err
+		return capability.Errorf("browser unavailable: %v", err), nil
 	}
 	if err := chromedp.Do(bctx,
 		chromedp.WaitVisible(in.Selector),
@@ -158,9 +158,9 @@ func (s *session) toolType(ctx context.Context, raw json.RawMessage) (*capabilit
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return capability.Errorf("invalid arguments: %v", err), nil
 	}
-	bctx, err := s.checkOpen()
+	bctx, err := s.checkOpen(ctx)
 	if err != nil {
-		return nil, err
+		return capability.Errorf("browser unavailable: %v", err), nil
 	}
 	if err := chromedp.Do(bctx,
 		chromedp.WaitVisible(in.Selector),
@@ -178,9 +178,9 @@ func (s *session) toolEval(ctx context.Context, raw json.RawMessage) (*capabilit
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return capability.Errorf("invalid arguments: %v", err), nil
 	}
-	bctx, err := s.checkOpen()
+	bctx, err := s.checkOpen(ctx)
 	if err != nil {
-		return nil, err
+		return capability.Errorf("browser unavailable: %v", err), nil
 	}
 	value, err := chromedp.Run(bctx, chromedp.Evaluate[any](in.Expression))
 	if err != nil {
@@ -200,9 +200,9 @@ func (s *session) toolScreenshot(ctx context.Context, raw json.RawMessage) (*cap
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return capability.Errorf("invalid arguments: %v", err), nil
 	}
-	bctx, err := s.checkOpen()
+	bctx, err := s.checkOpen(ctx)
 	if err != nil {
-		return nil, err
+		return capability.Errorf("browser unavailable: %v", err), nil
 	}
 	png, err := chromedp.Run(bctx, chromedp.FullScreenshot(90))
 	if err != nil {

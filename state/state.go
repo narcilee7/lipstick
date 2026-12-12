@@ -41,6 +41,9 @@ func Dir(flag string) (string, error) {
 // DBPath is the session database inside a state directory.
 func DBPath(dir string) string { return filepath.Join(dir, "lipstick.db") }
 
+// CredentialsPath is where the local credential store lives.
+func CredentialsPath(dir string) string { return filepath.Join(dir, "credentials.json") }
+
 // Open opens the session database inside the resolved state directory.
 // Callers own closing it.
 func Open(flag string) (*sqlite.DB, error) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/harness/conformance"
 	"github.com/lipstick-dev/lipstick/internal/transcript"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
@@ -162,6 +163,7 @@ func TestProcessExitFailsRun(t *testing.T) {
 // A capability is a promise the host plans around. Every claim must have a
 // backing implementation in this driver, not just exist in the engine.
 func TestCapabilitiesMatchWiring(t *testing.T) {
+	conformance.VerifyClaims(t, capabilities, newRuntime(), &session{rt: newRuntime()})
 	if capabilities.SessionFork {
 		if _, ok := any(&runtime{}).(harness.Forkable); !ok {
 			t.Fatal("claims session fork without Forkable")
