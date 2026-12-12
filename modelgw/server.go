@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
 )
@@ -51,12 +53,26 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // Close releases the provider pools.
 func (s *Server) Close() { s.shutdown() }
 
+// routes wires the HTTP surface. Routing, request IDs and panic recovery come
+// from chi (see the "framework choices" table in ADR-0003) rather than from
+// hand-written plumbing.
+//
+// Two standard middlewares are deliberately absent:
+//   - Timeout: a streamed completion legitimately outlives any fixed budget,
+//     and a deadline middleware would cut the answer in half.
+//   - Compress: buffering a response to compress it is exactly what an SSE
+//     stream must not do.
 func (s *Server) routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/chat/completions", s.authorized(s.handleChat))
-	mux.HandleFunc("GET /v1/models", s.authorized(s.handleModels))
-	mux.HandleFunc("GET /healthz", s.handleHealth)
-	return mux
+	r := chi.NewRouter()
+	r.Use(
+		middleware.RequestID,
+		middleware.RealIP,
+		middleware.Recoverer,
+	)
+	r.Post("/v1/chat/completions", s.authorized(s.handleChat))
+	r.Get("/v1/models", s.authorized(s.handleModels))
+	r.Get("/healthz", s.handleHealth)
+	return r
 }
 
 // authorized gates everything but health: an operator's key pool is money.

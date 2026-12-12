@@ -34,8 +34,24 @@
 | JSON-RPC 2.0 / ACP | `sourcegraph/jsonrpc2` 或 ACP 官方 Go 实现 | 手写实现 `internal/jsonrpc` 已删除；Codex driver 需迁移到成熟实现（在办） |
 | MCP ingress | `modelcontextprotocol/go-sdk` v1.9.1 | 已落地：`gateway/mcp` 只负责传输生命周期与 registry→tool 映射，协议分帧/协商/schema 全由 SDK 负责 |
 | JSONL 分帧 | 保留 `internal/transport` | 60 行，且已处理 CRLF / U+2028 / 无尾 LF 的边界；换库收益小于风险 |
+| HTTP 路由与中间件 | `go-chi/chi` v5 | request ID、真实 IP、panic 恢复、子路由全部来自库；不手写 mux + 中间件链 |
+| CLI 框架 | `spf13/cobra` | 子命令、flag、help、shell 补全；ADR-0002 已定 |
+| 需要 RPC 时 | `connect-go` | proto 生成、流式、拦截器；仅在有 proto 契约的面使用 |
 | 凭据存储 | `99designs/keyring` | 白名单内 |
 | 调度 | `robfig/cron` | 白名单内 |
+
+### 关于"框架"的边界
+
+HTTP/gRPC 框架属于**传输基础设施**，与 channel 适配器同理：一律用成熟实现，不手写。
+标准库 `net/http` 仍是底层传输，但路由、中间件链、请求上下文不自己拼。
+
+例外只有一种：**协议本身就是产品边界时**（MCP、ACP），使用该协议的官方 SDK，
+因为替换的不是框架而是协议实现。
+
+chi 的两个故意缺省（写进代码注释，避免后人"补全"成 bug）：
+
+- 不加 `middleware.Timeout`：流式 completion 合法地超出任何固定预算，超时中间件会把回答截断。
+- 不加 `middleware.Compress`：为了压缩而缓冲响应，正是 SSE 流不能做的事。
 
 ### 适配器的形态约束
 
