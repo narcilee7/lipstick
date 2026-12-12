@@ -1,0 +1,149 @@
+// Package process supervises harness child processes: stdout/stdin piping,
+// separate stderr capture, orderly shutdown, and whole process-group
+// termination so grandchildren do not outlive the harness.
+package process
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os/exec"
+	"sync"
+	"time"
+)
+
+const stderrCaptureLimit = 64 * 1024
+
+type Spec struct {
+	Path string
+	Args []string
+	Dir  string
+	// Env replaces the environment when non-nil (nil inherits).
+	Env []string
+}
+
+type Proc struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.Reader
+	stderr *captureBuffer
+
+	waitOnce sync.Once
+	waitErr  error
+	waitDone chan struct{}
+}
+
+func Start(spec Spec) (*Proc, error) {
+	cmd := exec.Command(spec.Path, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = spec.Env
+	return StartCmd(cmd)
+}
+
+// StartCmd starts an already-constructed command (for example one wrapped by
+// a sandbox backend) under the same process-group supervision as Start.
+// cmd.Stdout must be nil: StartCmd owns the stdout pipe and exposes it via
+// Proc.Stdout.
+func StartCmd(cmd *exec.Cmd) (*Proc, error) {
+	applySysProcAttr(cmd)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	p := &Proc{
+		cmd:      cmd,
+		stdin:    stdin,
+		stderr:   &captureBuffer{limit: stderrCaptureLimit},
+		waitDone: make(chan struct{}),
+	}
+	if cmd.Stderr == nil {
+		cmd.Stderr = p.stderr
+	}
+	// The command's Stdout is handed to the caller before Start so the
+	// consumer never races the wait loop.
+	p.stdout = stdout
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() {
+		p.waitOnce.Do(func() {
+			p.waitErr = cmd.Wait()
+			close(p.waitDone)
+		})
+	}()
+	return p, nil
+}
+
+// Stdout returns the process stdout stream.
+func (p *Proc) Stdout() io.Reader { return p.stdout }
+
+// Stdin returns the process stdin. Closing it requests an orderly shutdown
+// for well-behaved harnesses.
+func (p *Proc) Stdin() io.WriteCloser { return p.stdin }
+
+// Wait blocks until the process exits and reports its exit status.
+func (p *Proc) Wait() error {
+	<-p.waitDone
+	return p.waitErr
+}
+
+// StderrTail returns the captured stderr, oldest bytes first.
+func (p *Proc) StderrTail() string { return p.stderr.String() }
+
+// Terminate requests shutdown and escalates: close stdin, wait grace,
+// signal the whole process group, wait grace again, then kill the group.
+func (p *Proc) Terminate(grace time.Duration) error {
+	_ = p.stdin.Close() // best-effort: the child may have exited already
+
+	if p.waitExit(grace) {
+		return p.Wait()
+	}
+	if err := signalGroup(p.cmd, false); err != nil && !errors.Is(err, errProcessDone) {
+		// group signal failure is not fatal; continue escalation
+		_ = err
+	}
+	if p.waitExit(grace) {
+		return p.Wait()
+	}
+	if err := signalGroup(p.cmd, true); err != nil && !errors.Is(err, errProcessDone) {
+		return err
+	}
+	return p.Wait()
+}
+
+func (p *Proc) waitExit(d time.Duration) bool {
+	select {
+	case <-p.waitDone:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+type captureBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *captureBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Write(p)
+	if b.buf.Len() > b.limit {
+		drop := b.buf.Len() - b.limit
+		b.buf.Next(drop)
+	}
+	return len(p), nil
+}
+
+func (b *captureBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}

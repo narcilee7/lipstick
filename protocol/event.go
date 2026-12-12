@@ -1,0 +1,154 @@
+package protocol
+
+import "encoding/json"
+
+// EventType classifies events on the wire. Durable events are persisted to the
+// session event log and replayable; ephemeral events are streaming-only.
+type EventType string
+
+const (
+	EventSystemInit       EventType = "system_init"
+	EventToolCall         EventType = "tool_call"
+	EventApprovalRequest  EventType = "approval_request"
+	EventApprovalResolved EventType = "approval_resolved"
+	EventTurnCompleted    EventType = "turn_completed"
+	EventError            EventType = "error"
+	EventUsage            EventType = "usage"
+	EventSessionState     EventType = "session_state"
+	// EventAudit records gateway traffic and edge decisions. It is durable:
+	// "all inbound and outbound I/O is recorded in the event log".
+	EventAudit EventType = "audit"
+
+	EventTextDelta    EventType = "text_delta"
+	EventThoughtDelta EventType = "thought_delta"
+	EventProgress     EventType = "progress"
+)
+
+func (t EventType) Durable() bool {
+	switch t {
+	case EventTextDelta, EventThoughtDelta, EventProgress:
+		return false
+	default:
+		return true
+	}
+}
+
+// Event is the canonical envelope. Seq is nil for ephemeral events; for durable
+// events it is assigned by the EventLog on Append, monotonic per session, gaps
+// allowed. Raw carries the harness-native payload for pass-through consumers.
+type Event struct {
+	Seq       *int64          `json:"seq,omitempty"`
+	SessionID string          `json:"session_id"`
+	RunID     string          `json:"run_id,omitempty"`
+	Type      EventType       `json:"type"`
+	Payload   any             `json:"payload,omitempty"`
+	Raw       json.RawMessage `json:"raw,omitempty"`
+}
+
+type SystemInitPayload struct {
+	Harness        string          `json:"harness"`
+	HarnessVersion string          `json:"harness_version"`
+	Model          string          `json:"model"`
+	Capabilities   map[string]bool `json:"capabilities,omitempty"`
+}
+
+type ToolCallStatus string
+
+const (
+	ToolCallStarted   ToolCallStatus = "started"
+	ToolCallRunning   ToolCallStatus = "running"
+	ToolCallCompleted ToolCallStatus = "completed"
+	ToolCallFailed    ToolCallStatus = "failed"
+)
+
+// ToolCallPayload is upserted by ToolCallID as the call progresses
+// (started -> running -> completed/failed).
+type ToolCallPayload struct {
+	ToolCallID string          `json:"tool_call_id"`
+	Name       string          `json:"name"`
+	Args       json.RawMessage `json:"args,omitempty"`
+	Status     ToolCallStatus  `json:"status"`
+	Result     string          `json:"result,omitempty"`
+	Error      string          `json:"error,omitempty"`
+}
+
+type ApprovalKind string
+
+const (
+	ApprovalCommandExecution ApprovalKind = "command_execution"
+	ApprovalFileChange       ApprovalKind = "file_change"
+	ApprovalToolCall         ApprovalKind = "tool_call"
+)
+
+type ApprovalRequestPayload struct {
+	ApprovalID string          `json:"approval_id"`
+	Kind       ApprovalKind    `json:"kind"`
+	Title      string          `json:"title"`
+	Detail     json.RawMessage `json:"detail,omitempty"`
+}
+
+type ApprovalDecision string
+
+const (
+	DecisionAllow        ApprovalDecision = "allow"
+	DecisionAllowOnce    ApprovalDecision = "allow_once"
+	DecisionAllowSession ApprovalDecision = "allow_session"
+	DecisionDeny         ApprovalDecision = "deny"
+	DecisionCancel       ApprovalDecision = "cancel"
+)
+
+type ApprovalResolvedPayload struct {
+	ApprovalID string           `json:"approval_id"`
+	Decision   ApprovalDecision `json:"decision"`
+	Reason     string           `json:"reason,omitempty"`
+}
+
+type TurnCompletedPayload struct {
+	StopReason string `json:"stop_reason"`
+}
+
+type ErrorPayload struct {
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable,omitempty"`
+}
+
+type UsagePayload struct {
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CacheRead    int     `json:"cache_read,omitempty"`
+	CacheWrite   int     `json:"cache_write,omitempty"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+}
+
+// ProgressPayload is a heartbeat from long-running activity (command
+// output streams, tool progress).
+type ProgressPayload struct {
+	Message string
+}
+
+type SessionStateKind string
+
+const (
+	SessionBound   SessionStateKind = "bound"
+	SessionRebound SessionStateKind = "rebound"
+	SessionSettled SessionStateKind = "settled"
+)
+
+type SessionStatePayload struct {
+	Kind   SessionStateKind `json:"kind"`
+	Detail string           `json:"detail,omitempty"`
+}
+
+type TextDeltaPayload struct {
+	Delta string `json:"delta"`
+}
+
+// AuditPayload is one gateway audit record: channel traffic, edge decisions.
+type AuditPayload struct {
+	Kind      string `json:"kind"` // "inbound" | "outbound" | "authn" | "authz" | "pairing"
+	Principal string `json:"principal,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	Surface   string `json:"surface,omitempty"`
+	Outcome   string `json:"outcome,omitempty"` // "ok" | "denied" | "queued" | "expired" | ...
+	Detail    string `json:"detail,omitempty"`
+}

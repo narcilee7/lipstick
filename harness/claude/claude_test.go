@@ -1,0 +1,235 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/lipstick-dev/lipstick/harness"
+	"github.com/lipstick-dev/lipstick/internal/transcript"
+	"github.com/lipstick-dev/lipstick/internal/transport"
+	"github.com/lipstick-dev/lipstick/protocol"
+)
+
+// fakeCLI stands in for the claude process: it captures stdin lines and lets
+// the test script stdout lines.
+type fakeCLI struct {
+	t *testing.T
+
+	args   chan []string        // spawn arguments, one entry per spawn
+	input  chan json.RawMessage // decoded stdin lines from the driver
+	feedW  *io.PipeWriter       // test writes stdout lines here
+	waitCh chan struct{}        // closed by the test to make wait() return
+}
+
+func newFakeCLI(t *testing.T) *fakeCLI {
+	return &fakeCLI{
+		t:      t,
+		args:   make(chan []string, 8),
+		input:  make(chan json.RawMessage, 32),
+		waitCh: make(chan struct{}),
+	}
+}
+
+func (f *fakeCLI) spawn(extraArgs []string) (io.WriteCloser, io.Reader, func() error, error) {
+	reqR, reqW := io.Pipe()
+	respR, respW := io.Pipe()
+	f.feedW = respW
+	f.args <- extraArgs
+
+	rec := transcript.NewRecorder(reqW)
+	go func() {
+		dec := transport.NewDecoder(reqR)
+		for {
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
+				return
+			}
+			f.input <- raw
+		}
+	}()
+
+	wait := func() error {
+		<-f.waitCh
+		return nil
+	}
+	return writeCloser{rec}, respR, wait, nil
+}
+
+func (f *fakeCLI) send(t *testing.T, line string) {
+	t.Helper()
+	if _, err := f.feedW.Write([]byte(line + "\n")); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+}
+
+func (f *fakeCLI) expectInput(t *testing.T) map[string]any {
+	t.Helper()
+	select {
+	case raw := <-f.input:
+		var msg map[string]any
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for driver stdin message")
+		return nil
+	}
+}
+
+// writeCloser adapts the recorder (used to capture driver writes) to
+// io.WriteCloser; Close is a no-op for the test double.
+type writeCloser struct{ w io.Writer }
+
+func (c writeCloser) Write(p []byte) (int, error) { return c.w.Write(p) }
+func (writeCloser) Close() error                  { return nil }
+
+func newTestRuntime(cli *fakeCLI) *runtime {
+	rt := newRuntime(Options{Path: "claude"}, "/work")
+	rt.spawnFn = cli.spawn
+	if err := rt.spawn(); err != nil {
+		panic(err)
+	}
+	return rt
+}
+
+func TestRun(t *testing.T) {
+	cli := newFakeCLI(t)
+	rt := newTestRuntime(cli)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := rt.NewSession(ctx, harness.SessionSpec{ID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := sess.Run(ctx, protocol.Input{Messages: []protocol.Message{{
+		Role:    "user",
+		Content: []protocol.Block{{Type: protocol.BlockText, Text: "hello"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	msg := cli.expectInput(t)
+	if msg["type"] != "user" {
+		t.Fatalf("stdin message = %v", msg)
+	}
+	inner := msg["message"].(map[string]any)
+	content := inner["content"].([]any)
+	first := content[0].(map[string]any)
+	if first["type"] != "text" || first["text"] != "hello" {
+		t.Fatalf("content = %v", content)
+	}
+
+	cli.send(t, `{"type":"system","subtype":"init","session_id":"sess_1","model":"claude-sonnet-4-6","tools":[]}`)
+	cli.send(t, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hi!"}]}}`)
+	cli.send(t, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"ls"}}]}}`)
+	cli.send(t, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"file.txt"}]}}`)
+	cli.send(t, `{"type":"result","subtype":"success","session_id":"sess_1","total_cost_usd":0.01,"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":10}}`)
+
+	var types []protocol.EventType
+	for ev := range run.Events() {
+		types = append(types, ev.Type)
+	}
+	res, err := run.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []protocol.EventType{
+		protocol.EventSystemInit,
+		protocol.EventTextDelta,
+		protocol.EventToolCall, // tool_use
+		protocol.EventToolCall, // tool_result (upsert by tool_use_id)
+		protocol.EventUsage,
+		protocol.EventTurnCompleted,
+	}
+	if len(types) != len(want) {
+		t.Fatalf("events = %v, want %v", types, want)
+	}
+	for i := range want {
+		if types[i] != want[i] {
+			t.Fatalf("events = %v, want %v", types, want)
+		}
+	}
+	if res.StopReason != "stop" {
+		t.Fatalf("stop reason = %q", res.StopReason)
+	}
+	if ref := sess.Ref(); ref.Value != "sess_1" || ref.Driver != "claude-code" {
+		t.Fatalf("ref = %+v", ref)
+	}
+}
+
+func TestInterrupt(t *testing.T) {
+	cli := newFakeCLI(t)
+	rt := newTestRuntime(cli)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, _ := rt.NewSession(ctx, harness.SessionSpec{ID: "s1"})
+	if err := sess.(harness.Interruptible).Interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	msg := cli.expectInput(t)
+	if msg["type"] != "interrupt" {
+		t.Fatalf("interrupt message = %v", msg)
+	}
+}
+
+func TestResumeRespawns(t *testing.T) {
+	cli := newFakeCLI(t)
+	rt := newTestRuntime(cli)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resumeCh := make(chan error, 1)
+	go func() {
+		_, err := rt.Resume(ctx, harness.SessionRef{Driver: "claude-code", Value: "sess_old"})
+		resumeCh <- err
+	}()
+
+	// Drain the initial spawn's args so the next read is the resume spawn.
+	select {
+	case initial := <-cli.args:
+		if len(initial) != 0 {
+			t.Fatalf("initial spawn args = %v, want none", initial)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial spawn not observed")
+	}
+
+	// Resume closes the old stdin; the test makes wait() return so the
+	// exited signal fires and the replacement spawns.
+	time.Sleep(50 * time.Millisecond)
+	close(cli.waitCh)
+
+	var spawnArgs []string
+	select {
+	case spawnArgs = <-cli.args:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replacement process not spawned")
+	}
+	found := false
+	for _, a := range spawnArgs {
+		if a == "sess_old" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("spawn args = %v, want --resume sess_old", spawnArgs)
+	}
+
+	select {
+	case err := <-resumeCh:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Resume did not return")
+	}
+}

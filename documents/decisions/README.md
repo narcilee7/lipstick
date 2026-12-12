@@ -1,0 +1,15 @@
+# ADR 索引
+
+lipstick 的架构决策记录。新决策按递增编号加入，状态为 `accepted` 的决策对架构文档具有约束力；被替代的决策保留并标记 `superseded`。
+
+| 编号 | 决策 | 状态 |
+| --- | --- | --- |
+| [0001](./0001-storage-interface.md) | 存储层按端口抽象，SQLite 仅为本地默认实现 | accepted |
+| [0002](./0002-apps-layout.md) | apps/ 交付层布局：CLI/TUI/Web 共享一套服务，根目录为可嵌入框架 | accepted |
+| [0003](./0003-compose-not-build.md) | 网关边界：只自研契约与治理，传输/适配一律组合成熟 SDK | accepted |
+| [0004](./0004-gateway-has-no-model-layer.md) | Gateway 不含模型层：只记录模型偏好，不代理/不做 fallback | accepted |
+| [0005](./0005-model-gateway-is-its-own-module.md) | 模型网关独立 module/进程，仅以 OpenAI 兼容端点接触 lipstick | accepted |
+| [0006](./0006-driver-everything.md) | 一切可变外部依赖 driver 化：端口契约 + 能力声明 + conformance | accepted |
+| [0007](./0007-storage-v2.md) | 存储 v2：端口按聚合拆分、DTO 与域分离、显式事务、生成式查询 | accepted |
+| [0008](./0008-tui-components.md) | TUI 组件独立为 components/：组合 Charm 栈，不自造终端轮子 | accepted |
+| [0009](./0009-environment-and-sandbox.md) | Environment 与 Sandbox：能力源/Placement 分离、会话级策略与 enforcement 正交、双执行语境 | accepted |

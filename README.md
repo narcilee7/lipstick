@@ -1,1 +1,50 @@
 # lipstick
+
+*Compose intelligence. Run it anywhere.*
+
+The composable agent framework. Any harness, any environment, any interface.
+
+架构见 [documents/archirecture/2026-12-12-v2.md](documents/archirecture/2026-12-12-v2.md)；调研见 [documents/research/](documents/research/)；决策记录见 [documents/decisions/](documents/decisions/)。
+
+## 布局
+
+根目录是框架本体（可被外部 Go 程序 import 的领域与契约包）；`apps/` 是 lipstick 自己的产品交付层，全部共享同一套服务：
+
+```
+apps/cli/     # CLI + TUI binary（lipstick run / serve / doctor ...）
+components/   # 可复用 TUI 组件（theme/transcript/composer/approval/status/tui）
+```
+
+## 开发
+
+```bash
+make build      # 编译 ./lipstick（-trimpath）
+make test       # 运行测试
+make test-race  # race detector
+make cover      # 覆盖率（coverage.out）
+make vet        # go vet
+make lint       # golangci-lint（需先 go install，见 .golangci.yml）
+make fmt        # gofmt -w
+make fmt-check  # 校验格式
+make tidy       # go mod tidy 并校验未产生 diff
+make modelgw    # 模型网关：测试 + 编译（独立 module）
+make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
+```
+
+`make help` 可列出全部目标。
+
+当前进度：
+
+- **Phase 01 骨架**：`protocol`（事件/输入模型）、`harness`（契约接口 + fake/pi driver）、`storage`（端口 + mem 实现 + 共享 conformance）。
+- **Gateway 契约层**：`channel`（双工 Channel 契约 + 能力梯度 + 共享 conformance）、`channel/terminal|telegram|feishu`（薄适配器，SDK 组合）、`gateway`（确定性路由、出站降级队列、审批生命周期）、`gateway/edge`（pairing / allowlist / 审计）。
+- **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、BM25+recency、summary/facts、lineage graph、可选 vector index、pack audit、`memory_search/get/write` 工具）。
+- **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
+- **Environment 与 Sandbox**（[ADR-0009](documents/decisions/0009-environment-and-sandbox.md)）：`environment`（会话级能力源 + Placement + 文件/命令/工具桥接，含 `filesystem` / `ssh` / `browser` / `fake` 驱动）、`sandbox`（会话级策略 + 修正案 + Codex/Claude 配置翻译 + `host` Seatbelt/bwrap 进程包装），全部跑共享 conformance。多 OS 支持矩阵与未实现待办（Windows 原生沙箱、域名 egress 代理、容器/云沙箱等）见 ADR-0009 末尾清单。
+- **TUI 组件层**：`components/`（[README](components/README.md)）——事件→时间线投影、审批面板、输入、状态栏与根模型，组合 Bubble Tea v2 / Bubbles / Lipgloss / Glamour，无 TTY 可测（[ADR-0008](documents/decisions/0008-tui-components.md)）。
+- **存储**：`storage`（按聚合拆分的端口 + 显式事务）、`storage/mem`、`storage/sqlite`（GORM 管元数据、事件日志显式 SQL、goose 迁移，纯 Go 无 cgo），全部跑同一套 conformance。
+
+> 自研边界见 [ADR-0003](documents/decisions/0003-compose-not-build.md)：契约与治理自研，传输与平台适配复用成熟 SDK。
+> 模型边界见 [ADR-0004](documents/decisions/0004-gateway-has-no-model-layer.md)：gateway 记录模型偏好，绝不代理模型流量。
+> 模型网关是独立 module/进程（[ADR-0005](documents/decisions/0005-model-gateway-is-its-own-module.md)）：见 [modelgw/](modelgw/)，与 lipstick 只以 OpenAI 兼容端点接触。
+
+> ⚠️ go.mod 中 module path `github.com/lipstick-dev/lipstick` 为占位，完成命名核查后统一替换。
