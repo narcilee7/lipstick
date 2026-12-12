@@ -60,6 +60,15 @@ replay 与 live 走同一套 reducer：`protocol.PayloadAs[T]` 同时接受 type
 
 `KeyMap` 可整体替换：`tui.Config.KeyMap`。
 
+## 渲染与节流
+
+- 流式期间渲染按 50ms 节流：delta 先累积，`View` 保持上一帧，tick 到了才重排。
+  否则每个 token 都会重建整条 content。
+- 正在流式写入的 assistant item 按纯文本渲染，`closeLive`（下一个结构事件或 turn 结束）
+  时才跑一次 markdown。流式解析半截 markdown 是每轮 O(n²)。
+- 结构事件（tool_call / 审批 / system_init / usage）立即 flush，不等 tick。
+- 终端小于 40×12 时只渲染一行提示，不溢出；rule 与 help 在矮终端自动让位。
+
 ## 状态与审批
 
 - run 状态：`idle → thinking → streaming/tool → idle`；等待审批时是 `waiting approval`，
@@ -67,6 +76,21 @@ replay 与 live 走同一套 reducer：`protocol.PayloadAs[T]` 同时接受 type
 - 审批面板激活时独占按键，输入不会漏进 composer。
 - 决策先本地乐观落定（transcript 立即显示结果），随后 `approval_resolved` 事件幂等收敛；
   真正是否放行由 host / PolicyEngine 决定，面板不做策略判断。
+- 乐观落定失败会回滚：`Resolve` 报错时 item 恢复未决、面板重新打开、错误进时间线。
+- run 结束 / session settled / 不可重试错误 / 事件流关闭时，未决审批统一标为 `cancel`
+  并关闭面板，避免模态输入被悬挂的审批卡死。
+
+## 失败语义
+
+- `Submit` 失败：草稿放回 composer（不覆盖用户已重新输入的内容），且不留在历史里。
+- `Resolve` 失败：见上，回滚审批。
+- 历史与提交内容只裁掉尾部换行，粘贴代码的缩进原样保留。
+
+## 主题
+
+- 调用方不传主题时（`Config.Theme` 零值），shell 发 `tea.RequestBackgroundColor`
+  并跟随 `tea.BackgroundColorMsg` 切换明暗；显式传入的主题不会被覆盖。
+- `SetTheme` 在组件间就地换样式，时间线、草稿和审批选择都不丢。
 
 ## 装配
 

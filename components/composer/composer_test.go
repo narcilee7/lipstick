@@ -17,12 +17,14 @@ func special(code rune, mod tea.KeyMod) tea.KeyPressMsg {
 	return tea.KeyPressMsg(tea.Key{Code: code, Mod: mod})
 }
 
-func TestTakeTrimsAndClears(t *testing.T) {
+func TestTakePreservesContentAndClears(t *testing.T) {
 	c := New(theme.Plain(), "")
 	c.SetValue("  hello  ")
 
+	// Indentation and inner spacing belong to the user (pasted code), only
+	// trailing newlines are trimmed.
 	got, ok := c.Take()
-	if !ok || got != "hello" {
+	if !ok || got != "  hello  " {
 		t.Fatalf("Take = %q, %v", got, ok)
 	}
 	if c.Value() != "" {
@@ -30,6 +32,45 @@ func TestTakeTrimsAndClears(t *testing.T) {
 	}
 	if _, ok := c.Take(); ok {
 		t.Fatal("empty buffer must not submit")
+	}
+}
+
+func TestTakeKeepsIndentation(t *testing.T) {
+	c := New(theme.Plain(), "")
+	c.SetValue("    func main() {}\n")
+
+	got, ok := c.Take()
+	if !ok || got != "    func main() {}" {
+		t.Fatalf("Take = %q, %v", got, ok)
+	}
+
+	c.SetValue("   \n\t\n")
+	if _, ok := c.Take(); ok {
+		t.Fatal("whitespace-only buffer must not submit")
+	}
+}
+
+func TestRestoreFailedSubmission(t *testing.T) {
+	c := New(theme.Plain(), "")
+	c.SetValue("  retry me")
+	text, _ := c.Take()
+	if len(c.History()) != 1 {
+		t.Fatalf("history = %v", c.History())
+	}
+
+	c.Restore(text)
+	if c.Value() != "  retry me" {
+		t.Fatalf("value = %q", c.Value())
+	}
+	if len(c.History()) != 0 {
+		t.Fatalf("failed submission left in history: %v", c.History())
+	}
+
+	// If the user already started typing, the draft must win.
+	c.SetValue("new text")
+	c.Restore("stale")
+	if c.Value() != "new text" {
+		t.Fatalf("restore clobbered typing: %q", c.Value())
 	}
 }
 

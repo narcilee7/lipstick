@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"image/color"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/lipstick-dev/lipstick/components/theme"
 	"github.com/lipstick-dev/lipstick/components/transcript"
@@ -13,11 +15,12 @@ import (
 )
 
 type fakeController struct {
-	submitted []protocol.Input
-	interrupt int
-	decisions []protocol.ApprovalDecision
-	approval  string
-	err       error
+	submitted  []protocol.Input
+	interrupt  int
+	decisions  []protocol.ApprovalDecision
+	approval   string
+	err        error
+	resolveErr error
 }
 
 func (f *fakeController) Submit(_ context.Context, _ string, in protocol.Input) error {
@@ -33,7 +36,7 @@ func (f *fakeController) Interrupt(context.Context, string) error {
 func (f *fakeController) Resolve(_ context.Context, _, approvalID string, d protocol.ApprovalDecision, _ string) error {
 	f.approval = approvalID
 	f.decisions = append(f.decisions, d)
-	return f.err
+	return f.resolveErr
 }
 
 func newTestApp(ctrl Controller) *App {
@@ -240,6 +243,112 @@ func TestSubmitErrorSurfaces(t *testing.T) {
 	}
 }
 
+func TestSubmitErrorRestoresDraft(t *testing.T) {
+	ctrl := &fakeController{err: context.DeadlineExceeded}
+	a := newTestApp(ctrl)
+	typeText(a, "keep me")
+	msg := run(t, update(a, enter()))
+	update(a, msg)
+
+	// The failed prompt is back in the editor, and history does not carry it.
+	if got := a.composer.Value(); got != "keep me" {
+		t.Fatalf("draft = %q, want restored text", got)
+	}
+	if h := a.composer.History(); len(h) != 0 {
+		t.Fatalf("failed submit stayed in history: %v", h)
+	}
+}
+
+func TestResolveFailureRollsBack(t *testing.T) {
+	ctrl := &fakeController{resolveErr: context.DeadlineExceeded}
+	a := newTestApp(ctrl)
+	update(a, protocol.Event{Type: protocol.EventApprovalRequest, Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-7", Title: "x"}})
+
+	msg := run(t, update(a, tea.KeyPressMsg(tea.Key{Text: "3", Code: '3'})))
+	update(a, msg)
+
+	if !a.Approval().Active() {
+		t.Fatal("panel did not reopen after a failed resolve")
+	}
+	if req, ok := a.Approval().Request(); !ok || req.ApprovalID != "ap-7" {
+		t.Fatalf("panel request = %+v, %v", req, ok)
+	}
+	if it := a.Transcript().Items()[0]; it.Resolved {
+		t.Fatalf("item stayed optimistically resolved: %+v", it)
+	}
+	if !strings.Contains(a.View().Content, context.DeadlineExceeded.Error()) {
+		t.Fatal("resolve error not rendered")
+	}
+}
+
+func TestTurnCompletedClosesDanglingApproval(t *testing.T) {
+	a := newTestApp(nil)
+	update(a, protocol.Event{Type: protocol.EventApprovalRequest, Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-3", Title: "x"}})
+	update(a, protocol.Event{Type: protocol.EventTurnCompleted, Payload: protocol.TurnCompletedPayload{StopReason: "canceled"}})
+
+	if a.Approval().Active() {
+		t.Fatal("panel outlived the run")
+	}
+	if it := a.Transcript().Items()[0]; !it.Resolved || it.Decision != protocol.DecisionCancel {
+		t.Fatalf("dangling approval not canceled: %+v", it)
+	}
+	if got := a.Status().State; got != "idle" {
+		t.Fatalf("state = %q, want idle", got)
+	}
+}
+
+func TestSettledSessionClosesDanglingApproval(t *testing.T) {
+	a := newTestApp(nil)
+	update(a, protocol.Event{Type: protocol.EventApprovalRequest, Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-4"}})
+	update(a, protocol.Event{Type: protocol.EventSessionState, Payload: protocol.SessionStatePayload{Kind: protocol.SessionSettled}})
+
+	if a.Approval().Active() {
+		t.Fatal("panel outlived the session")
+	}
+}
+
+func TestStreamingIsThrottledUntilTick(t *testing.T) {
+	a := newTestApp(nil)
+	update(a, protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: "hello stream"}})
+
+	if strings.Contains(a.View().Content, "hello stream") {
+		t.Fatal("stream rendered before the flush tick")
+	}
+	update(a, streamTickMsg{})
+	if !strings.Contains(a.View().Content, "hello stream") {
+		t.Fatal("stream not rendered after the flush tick")
+	}
+}
+
+func TestStructuralEventFlushesImmediately(t *testing.T) {
+	a := newTestApp(nil)
+	update(a, protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: "before tool"}})
+	update(a, protocol.Event{Type: protocol.EventToolCall, Payload: protocol.ToolCallPayload{ToolCallID: "t1", Name: "run", Status: protocol.ToolCallStarted}})
+
+	if !strings.Contains(a.View().Content, "before tool") {
+		t.Fatal("tool call did not flush pending text")
+	}
+}
+
+func TestAutoThemeFollowsTerminalBackground(t *testing.T) {
+	a := New(Config{}) // no theme: auto
+	if !a.dark {
+		t.Fatal("auto theme should start dark")
+	}
+	update(a, tea.BackgroundColorMsg{Color: color.RGBA{R: 255, G: 255, B: 255, A: 255}})
+	if a.dark {
+		t.Fatal("auto theme did not switch to light")
+	}
+
+	// An explicit theme is not overridden.
+	b := New(Config{Theme: theme.Plain()})
+	b.cfg.Theme = theme.Plain()
+	update(b, tea.BackgroundColorMsg{Color: color.RGBA{A: 255}})
+	if !b.cfg.Theme.IsPlain() {
+		t.Fatal("explicit theme was overridden")
+	}
+}
+
 func TestInitArmsEventRead(t *testing.T) {
 	events := make(chan protocol.Event, 1)
 	events <- protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: "from channel"}}
@@ -257,5 +366,47 @@ func TestNilControllerIsSafe(t *testing.T) {
 	run(t, update(a, tea.KeyPressMsg(tea.Key{Text: "1", Code: '1'})))
 	if !strings.Contains(a.View().Content, "allow_once") {
 		t.Fatal("optimistic resolution missing")
+	}
+}
+
+func maxLineWidth(s string) int {
+	width := 0
+	for _, line := range strings.Split(s, "\n") {
+		width = max(width, lipgloss.Width(line))
+	}
+	return width
+}
+
+func TestFrameNeverExceedsTerminal(t *testing.T) {
+	sizes := [][2]int{{80, 24}, {60, 16}, {40, 12}, {40, 10}, {30, 10}, {20, 8}}
+	for _, size := range sizes {
+		a := New(Config{Theme: theme.Plain()})
+		update(a, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		update(a, protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: "streaming text"}})
+		update(a, protocol.Event{Type: protocol.EventApprovalRequest, Payload: protocol.ApprovalRequestPayload{
+			ApprovalID: "ap-1", Kind: protocol.ApprovalCommandExecution, Title: "rm -rf dist",
+		}})
+
+		frame := a.View().Content
+		if w, h := maxLineWidth(frame), lipgloss.Height(frame); w > size[0] || h > size[1] {
+			t.Fatalf("size %v rendered %dx%d:\n%s", size, w, h, frame)
+		}
+	}
+}
+
+func TestWideCharactersStayWithinWidth(t *testing.T) {
+	a := New(Config{Theme: theme.Plain()})
+	update(a, tea.WindowSizeMsg{Width: 40, Height: 14})
+	update(a, protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{
+		Delta: strings.Repeat("你好世界 ", 12),
+	}})
+	update(a, streamTickMsg{})
+
+	frame := a.View().Content
+	if w := maxLineWidth(frame); w > 40 {
+		t.Fatalf("wide characters overflowed: width %d\n%s", w, frame)
+	}
+	if !strings.Contains(frame, "你好世界") {
+		t.Fatal("wide text missing from the frame")
 	}
 }

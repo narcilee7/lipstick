@@ -78,6 +78,18 @@ func (m *Model) applyStyles() {
 	m.ta.SetStyles(styles)
 }
 
+// SetTheme re-styles the editor. The buffer and history survive a theme swap
+// (terminal background changes mid-session).
+func (m *Model) SetTheme(th theme.Theme) {
+	m.theme = th
+	m.applyStyles()
+	if th.IsPlain() {
+		m.ta.SetVirtualCursor(false)
+	} else {
+		m.ta.SetVirtualCursor(true)
+	}
+}
+
 // SetSize sets the render width.
 func (m *Model) SetSize(width int) {
 	m.width = width
@@ -158,16 +170,32 @@ func (m *Model) nextHistory() {
 	m.SetValue(m.history[m.histCursor])
 }
 
-// Take returns the trimmed buffer as a submission and clears it. It reports
-// false for an empty (or whitespace-only) buffer, which is not a send.
+// Take returns the buffer as a submission and clears it. It reports false for
+// an empty (or whitespace-only) buffer, which is not a send.
+//
+// Only trailing newlines are trimmed: pasted code keeps its indentation, which
+// matters as soon as the text reaches a harness.
 func (m *Model) Take() (string, bool) {
-	value := strings.TrimSpace(m.ta.Value())
-	if value == "" {
+	value := strings.TrimRight(m.ta.Value(), "\n")
+	if strings.TrimSpace(value) == "" {
 		return "", false
 	}
 	m.history = append(m.history, value)
 	m.Reset()
 	return value, true
+}
+
+// Restore puts a failed submission back into the editor without duplicating it
+// in history. It refuses to overwrite text the user has started typing since.
+func (m *Model) Restore(value string) {
+	if value == "" || m.ta.Value() != "" {
+		return
+	}
+	if n := len(m.history); n > 0 && m.history[n-1] == value {
+		m.history = m.history[:n-1]
+	}
+	m.histCursor = len(m.history)
+	m.SetValue(value)
 }
 
 // History returns a copy of the submitted history, oldest first.

@@ -63,6 +63,12 @@ func New(th theme.Theme) *Model {
 	}
 }
 
+// SetTheme re-styles the bar (terminal background changed mid-session).
+func (m *Model) SetTheme(th theme.Theme) {
+	m.theme = th
+	m.spinner.Style = th.StatusBusy
+}
+
 // SetSize sets the render width.
 func (m *Model) SetSize(width int) { m.width = width }
 

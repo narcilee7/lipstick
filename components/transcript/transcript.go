@@ -92,6 +92,9 @@ type Transcript struct {
 	renderedRev   []int
 	renderedWidth int
 	dirty         bool
+	// throttled keeps View() on the last rendered frame while high-frequency
+	// deltas arrive; Flush renders on the app's tick.
+	throttled bool
 
 	follow    bool
 	Running   bool
@@ -137,6 +140,30 @@ func (t *Transcript) SetSize(width, height int) {
 	t.applySize()
 }
 
+// SetTheme re-styles the transcript in place; items and scroll position
+// survive a theme swap (terminal background changed mid-session).
+func (t *Transcript) SetTheme(th theme.Theme) {
+	t.theme = th
+	t.md = newMarkdownRenderer(!th.IsPlain(), th.Dark, t.width)
+	t.invalidateAll()
+}
+
+// SetThrottled switches between rendering every event (replay, structural
+// changes) and rendering on Flush (streaming).
+func (t *Transcript) SetThrottled(on bool) {
+	t.throttled = on
+}
+
+// Flush renders pending changes. Call it from the app's stream tick.
+func (t *Transcript) Flush() {
+	t.render(true)
+}
+
+func (t *Transcript) invalidateAll() {
+	t.dirty = true
+	t.renderedWidth = -1
+}
+
 func (t *Transcript) applySize() {
 	t.vp.SetWidth(max(t.width, 1))
 	t.vp.SetHeight(max(t.height, 1))
@@ -151,13 +178,13 @@ func (t *Transcript) Items() []Item {
 
 // AddUser echoes a submitted input into the transcript.
 func (t *Transcript) AddUser(blocks []protocol.Block) {
+	t.closeLive()
 	t.items = append(t.items, Item{
 		Kind: ItemUser,
 		Text: blocksText(blocks),
 		At:   time.Now(),
 		rev:  1,
 	})
-	t.live = -1
 	t.invalidate(len(t.items) - 1)
 }
 
@@ -230,6 +257,7 @@ func (t *Transcript) Apply(ev protocol.Event) bool {
 			text += ": " + p.Detail
 		}
 		if p.Kind == protocol.SessionSettled {
+			t.closeLive()
 			t.Running = false
 		}
 		t.push(Item{Kind: ItemNotice, Text: "session " + text})
@@ -237,6 +265,7 @@ func (t *Transcript) Apply(ev protocol.Event) bool {
 
 	case protocol.EventTurnCompleted:
 		p, _ := protocol.PayloadAs[protocol.TurnCompletedPayload](ev)
+		t.closeLive()
 		t.Running = false
 		t.Progress = ""
 		label := "turn complete"
@@ -285,6 +314,39 @@ func (t *Transcript) ResolveApproval(approvalID string, d protocol.ApprovalDecis
 	return t.resolveApproval(approvalID, d)
 }
 
+// UnresolveApproval rolls back an optimistic decision whose host call failed,
+// so the item and the panel agree again.
+func (t *Transcript) UnresolveApproval(approvalID string) bool {
+	i, ok := t.approvalIndex[approvalID]
+	if !ok || !t.items[i].Resolved {
+		return false
+	}
+	t.items[i].Resolved = false
+	t.items[i].Decision = ""
+	t.items[i].rev++
+	t.invalidate(i)
+	return true
+}
+
+// ClosePendingApprovals cancels every unresolved approval. The run that asked
+// cannot accept a decision anymore (it ended, settled or errored), so leaving
+// the panel modal would strand the input.
+func (t *Transcript) ClosePendingApprovals() int {
+	n := 0
+	for i := range t.items {
+		it := &t.items[i]
+		if it.Kind != ItemApproval || it.Resolved {
+			continue
+		}
+		it.Resolved = true
+		it.Decision = protocol.DecisionCancel
+		it.rev++
+		t.invalidate(i)
+		n++
+	}
+	return n
+}
+
 func (t *Transcript) resolveApproval(id string, d protocol.ApprovalDecision) bool {
 	if id == "" {
 		return false
@@ -315,7 +377,7 @@ func (t *Transcript) appendDelta(kind ItemKind, delta string) {
 }
 
 func (t *Transcript) upsertTool(p protocol.ToolCallPayload) {
-	t.live = -1
+	t.closeLive()
 	if i, ok := t.toolIndex[p.ToolCallID]; ok {
 		// Later events may omit fields the earlier one had (args on
 		// completion, result on start); keep the union.
@@ -339,7 +401,7 @@ func (t *Transcript) upsertTool(p protocol.ToolCallPayload) {
 }
 
 func (t *Transcript) addApproval(p protocol.ApprovalRequestPayload) {
-	t.live = -1
+	t.closeLive()
 	if i, ok := t.approvalIndex[p.ApprovalID]; ok {
 		t.items[i].Approval = p
 		t.items[i].rev++
@@ -348,6 +410,19 @@ func (t *Transcript) addApproval(p protocol.ApprovalRequestPayload) {
 	}
 	t.push(Item{Kind: ItemApproval, ID: p.ApprovalID, Approval: p})
 	t.approvalIndex[p.ApprovalID] = len(t.items) - 1
+}
+
+// closeLive ends the current streaming item and forces one final render: the
+// live assistant item renders as plain text, so it must be re-rendered as
+// markdown once it is no longer live.
+func (t *Transcript) closeLive() {
+	if t.live < 0 || t.live >= len(t.items) {
+		t.live = -1
+		return
+	}
+	t.items[t.live].rev++
+	t.invalidate(t.live)
+	t.live = -1
 }
 
 func (t *Transcript) push(it Item) {
@@ -405,17 +480,25 @@ func (t *Transcript) Following() bool { return t.follow }
 
 // Content returns the rendered transcript (plain or styled, per theme).
 func (t *Transcript) Content() string {
-	t.render()
+	t.render(true)
 	return t.vp.GetContent()
 }
 
-// View renders the visible window.
+// View renders the visible window. While throttled, a dirty transcript keeps
+// the last frame until Flush: streaming deltas arrive faster than a terminal
+// can usefully redraw.
 func (t *Transcript) View() string {
-	t.render()
+	if t.throttled && t.dirty {
+		return t.vp.View()
+	}
+	t.render(false)
 	return t.vp.View()
 }
 
-func (t *Transcript) render() {
+func (t *Transcript) render(force bool) {
+	if !force && t.throttled && t.dirty {
+		return
+	}
 	if !t.dirty && t.renderedWidth == t.width {
 		return
 	}
@@ -428,7 +511,7 @@ func (t *Transcript) render() {
 	var b strings.Builder
 	for i := range t.items {
 		if t.renderedRev[i] != t.items[i].rev {
-			t.rendered[i] = t.renderItem(&t.items[i])
+			t.rendered[i] = t.renderItem(i, &t.items[i])
 			t.renderedRev[i] = t.items[i].rev
 		}
 		if i > 0 {
@@ -462,7 +545,7 @@ func separator(prev, cur ItemKind) string {
 
 // --- item rendering ------------------------------------------------------
 
-func (t *Transcript) renderItem(it *Item) string {
+func (t *Transcript) renderItem(i int, it *Item) string {
 	w := max(t.width, 20)
 
 	switch it.Kind {
@@ -470,6 +553,12 @@ func (t *Transcript) renderItem(it *Item) string {
 		return t.theme.User.Render(t.theme.Symbols.User + " " + it.Text)
 
 	case ItemAssistant:
+		// The live item is re-parsed on every delta; render it as plain text
+		// and let closeLive re-render it as markdown. Re-parsing partial
+		// markdown is quadratic over a turn.
+		if i == t.live {
+			return t.theme.Assistant.Render(it.Text)
+		}
 		return t.md.Render(it.Text)
 
 	case ItemThought:

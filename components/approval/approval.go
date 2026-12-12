@@ -74,6 +74,9 @@ func (p *Panel) Request() (protocol.ApprovalRequestPayload, bool) {
 	return p.req, true
 }
 
+// SetTheme re-styles the panel (terminal background changed mid-session).
+func (p *Panel) SetTheme(th theme.Theme) { p.theme = th }
+
 // SetSize sets the render width.
 func (p *Panel) SetSize(width int) { p.width = width }
 
@@ -116,7 +119,7 @@ func (p *Panel) View() string {
 	if !p.active {
 		return ""
 	}
-	width := min(max(p.width-2, 24), 84)
+	width := min(max(p.width-2, 16), 84)
 
 	parts := make([]string, 0, len(p.options))
 	for i, opt := range p.options {
@@ -131,8 +134,15 @@ func (p *Panel) View() string {
 		}
 	}
 
+	// Narrow terminals cannot fit the action row on one line.
 	options := lipgloss.JoinHorizontal(lipgloss.Top, parts...)
+	if p.width < 56 {
+		options = lipgloss.JoinVertical(lipgloss.Left, parts...)
+	}
 	hint := p.theme.ApprovalDone.Render("1-4 choose · ←/→ move · enter confirm · esc cancel")
+	if p.width < 56 {
+		hint = p.theme.ApprovalDone.Render("1-4 choose · ←→ move · enter · esc")
+	}
 
 	return p.theme.ApprovalFrame.Width(width).Render(options + "\n" + hint)
 }

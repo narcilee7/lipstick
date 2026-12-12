@@ -11,7 +11,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -71,13 +73,37 @@ type App struct {
 
 	width  int
 	height int
+
+	// autoTheme is true when the caller did not pick a theme; the shell then
+	// follows the terminal background reported by Bubble Tea.
+	autoTheme bool
+	dark      bool
+
+	// renderTickPending is true while a streaming flush tick is in flight.
+	renderTickPending bool
+
+	showHelp bool
+	showRule bool
 }
+
+// Minimum terminal size the full shell renders at. Below it the app shows a
+// single-line notice instead of overflowing the screen.
+const (
+	minWidth  = 40
+	minHeight = 12
+)
+
+// streamRenderInterval is how often streaming text is re-rendered. Deltas
+// arrive faster than a terminal can usefully redraw; 20 fps keeps typing and
+// scrolling responsive without re-parsing markdown per token.
+const streamRenderInterval = 50 * time.Millisecond
 
 var _ tea.Model = (*App)(nil)
 
 // New builds the app shell.
 func New(cfg Config) *App {
-	if cfg.Theme.Symbols.User == "" {
+	autoTheme := cfg.Theme.Symbols.User == ""
+	if autoTheme {
 		cfg.Theme = theme.New(true)
 	}
 	if cfg.KeyMap.Send.Keys() == nil {
@@ -95,21 +121,39 @@ func New(cfg Config) *App {
 		approval:   approval.New(cfg.Theme),
 		status:     status.New(cfg.Theme),
 		help:       help.New(),
+		autoTheme:  autoTheme,
+		dark:       cfg.Theme.Dark,
 	}
 	a.status.Session = cfg.SessionID
 	a.status.Harness = cfg.Harness
 	a.status.Model = cfg.Model
-
-	h := &a.help
-	h.Styles.ShortKey = cfg.Theme.Muted
-	h.Styles.ShortDesc = cfg.Theme.Help
-	h.Styles.ShortSeparator = cfg.Theme.Help
-	h.Styles.FullKey = cfg.Theme.Muted
-	h.Styles.FullDesc = cfg.Theme.Help
-	h.Styles.FullSeparator = cfg.Theme.Help
-	h.Styles.Ellipsis = cfg.Theme.Help
-
+	a.applyHelpStyles()
 	return a
+}
+
+func (a *App) applyHelpStyles() {
+	h := &a.help
+	th := a.cfg.Theme
+	h.Styles.ShortKey = th.Muted
+	h.Styles.ShortDesc = th.Help
+	h.Styles.ShortSeparator = th.Help
+	h.Styles.FullKey = th.Muted
+	h.Styles.FullDesc = th.Help
+	h.Styles.FullSeparator = th.Help
+	h.Styles.Ellipsis = th.Help
+}
+
+// setTheme restyles every component in place. Transcript items, composer text
+// and approval state survive.
+func (a *App) setTheme(th theme.Theme) {
+	a.cfg.Theme = th
+	a.dark = th.Dark
+	a.transcript.SetTheme(th)
+	a.composer.SetTheme(th)
+	a.approval.SetTheme(th)
+	a.status.SetTheme(th)
+	a.applyHelpStyles()
+	a.layout()
 }
 
 // Transcript exposes the conversation projection (host inspection and tests).
@@ -121,9 +165,16 @@ func (a *App) Status() *status.Model { return a.status }
 // Approval exposes the approval panel (host and tests inspect selection here).
 func (a *App) Approval() *approval.Panel { return a.approval }
 
+// Composer exposes the input model (host and tests inspect drafts here).
+func (a *App) Composer() *composer.Model { return a.composer }
+
 // Init implements tea.Model.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(a.composer.Focus(), a.status.StartSpinner(), a.waitForEvent())
+	cmds := []tea.Cmd{a.composer.Focus(), a.status.StartSpinner(), a.waitForEvent()}
+	if a.autoTheme {
+		cmds = append(cmds, tea.RequestBackgroundColor)
+	}
+	return tea.Batch(cmds...)
 }
 
 // Update implements tea.Model.
@@ -142,9 +193,26 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.layout()
 		return a, cmds
 
+	case tea.BackgroundColorMsg:
+		if a.autoTheme && msg.IsDark() != a.dark {
+			a.setTheme(theme.New(msg.IsDark()))
+		}
+		return a, nil
+
+	case streamTickMsg:
+		// Render pending deltas, then keep ticking while work is in flight.
+		a.transcript.Flush()
+		if a.status.Busy() {
+			return a, a.streamTick()
+		}
+		a.renderTickPending = false
+		return a, nil
+
 	case streamClosedMsg:
-		a.status.State = status.Idle
+		a.settleApprovals()
+		a.transcript.SetThrottled(false)
 		a.transcript.AddNotice("event stream closed")
+		a.status.State = status.Idle
 		a.layout()
 		return a, nil
 
@@ -154,6 +222,22 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case submitErrMsg:
 		if msg.err != nil {
+			// A failed submit must not eat the prompt: put it back so the
+			// user can retry (or edit) instead of retyping.
+			a.composer.Restore(msg.text)
+			a.status.State = status.Errored
+			a.status.Err = msg.err.Error()
+			a.transcript.AddError(msg.err.Error())
+			a.layout()
+		}
+		return a, nil
+
+	case resolveErrMsg:
+		if msg.err != nil {
+			// Roll the optimistic decision back so the panel and the
+			// transcript agree with the host again.
+			a.transcript.UnresolveApproval(msg.req.ApprovalID)
+			a.approval.Show(msg.req)
 			a.status.State = status.Errored
 			a.status.Err = msg.err.Error()
 			a.transcript.AddError(msg.err.Error())
@@ -169,12 +253,27 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View implements tea.Model.
 func (a *App) View() tea.View {
+	if a.tooSmall() {
+		notice := fmt.Sprintf("terminal too small: need %dx%d, have %dx%d", minWidth, minHeight, a.width, a.height)
+		return tea.NewView(a.cfg.Theme.Notice.MaxWidth(max(a.width, 1)).MaxHeight(1).Render(notice))
+	}
+
 	parts := []string{a.status.View(), a.transcript.View()}
 	if a.approval.Active() {
 		parts = append(parts, a.approval.View())
 	}
-	parts = append(parts, a.rule(), a.help.View(a.keys), a.composer.View())
+	if a.showRule {
+		parts = append(parts, a.rule())
+	}
+	if a.showHelp {
+		parts = append(parts, a.help.View(a.keys))
+	}
+	parts = append(parts, a.composer.View())
 	return tea.NewView(lipgloss.JoinVertical(lipgloss.Left, parts...))
+}
+
+func (a *App) tooSmall() bool {
+	return a.width > 0 && a.height > 0 && (a.width < minWidth || a.height < minHeight)
 }
 
 // --- input ---------------------------------------------------------------
@@ -239,13 +338,15 @@ func (a *App) submit() tea.Cmd {
 	a.transcript.ScrollToTail()
 	a.layout()
 
+	a.transcript.Running = true
+
 	in := protocol.Input{Messages: []protocol.Message{{Role: "user", Content: blocks}}}
 	ctrl, sessionID, ctx := a.cfg.Controller, a.cfg.SessionID, a.cfg.Context
 	return func() tea.Msg {
 		if ctrl == nil {
-			return submitErrMsg{err: errors.New("tui: no controller configured")}
+			return submitErrMsg{text: text, err: errors.New("tui: no controller configured")}
 		}
-		return submitErrMsg{err: ctrl.Submit(ctx, sessionID, in)}
+		return submitErrMsg{text: text, err: ctrl.Submit(ctx, sessionID, in)}
 	}
 }
 
@@ -273,9 +374,9 @@ func (a *App) resolveApproval(d protocol.ApprovalDecision) tea.Cmd {
 	ctrl, sessionID, ctx := a.cfg.Controller, a.cfg.SessionID, a.cfg.Context
 	return func() tea.Msg {
 		if ctrl == nil {
-			return submitErrMsg{}
+			return resolveErrMsg{req: req}
 		}
-		return submitErrMsg{err: ctrl.Resolve(ctx, sessionID, req.ApprovalID, d, "user")}
+		return resolveErrMsg{req: req, err: ctrl.Resolve(ctx, sessionID, req.ApprovalID, d, "user")}
 	}
 }
 
@@ -283,6 +384,24 @@ func (a *App) resolveApproval(d protocol.ApprovalDecision) tea.Cmd {
 
 func (a *App) handleEvent(ev protocol.Event) tea.Cmd {
 	a.transcript.Apply(ev)
+
+	var cmds []tea.Cmd
+
+	switch ev.Type {
+	case protocol.EventTextDelta, protocol.EventThoughtDelta:
+		// Streaming: hold renders until the tick so markdown is not
+		// re-parsed per token.
+		a.transcript.SetThrottled(true)
+		if !a.renderTickPending {
+			a.renderTickPending = true
+			cmds = append(cmds, a.streamTick())
+		}
+
+	case protocol.EventToolCall, protocol.EventApprovalRequest, protocol.EventApprovalResolved,
+		protocol.EventSystemInit, protocol.EventUsage:
+		// Structural changes are rare; show them now.
+		a.transcript.Flush()
+	}
 
 	switch ev.Type {
 	case protocol.EventSystemInit:
@@ -327,6 +446,8 @@ func (a *App) handleEvent(ev protocol.Event) tea.Cmd {
 		}
 
 	case protocol.EventTurnCompleted:
+		a.transcript.SetThrottled(false)
+		a.settleApprovals()
 		a.status.State = status.Idle
 		a.status.Progress = ""
 
@@ -334,9 +455,17 @@ func (a *App) handleEvent(ev protocol.Event) tea.Cmd {
 		if a.status.State == status.Streaming || a.status.State == status.Tool {
 			a.status.State = status.Idle
 		}
+		if p, ok := protocol.PayloadAs[protocol.SessionStatePayload](ev); ok && p.Kind == protocol.SessionSettled {
+			a.transcript.SetThrottled(false)
+			a.settleApprovals()
+		}
 
 	case protocol.EventError:
 		a.status.State = status.Errored
+		if p, ok := protocol.PayloadAs[protocol.ErrorPayload](ev); !ok || !p.Retryable {
+			a.transcript.SetThrottled(false)
+			a.settleApprovals()
+		}
 	}
 
 	if a.status.State == status.Errored {
@@ -344,7 +473,24 @@ func (a *App) handleEvent(ev protocol.Event) tea.Cmd {
 	} else {
 		a.status.Err = ""
 	}
-	return a.waitForEvent()
+	cmds = append(cmds, a.waitForEvent())
+	return tea.Batch(cmds...)
+}
+
+// settleApprovals closes approvals whose run can no longer consume a decision.
+// Without this the modal panel outlives the run and the input is stranded.
+func (a *App) settleApprovals() {
+	a.transcript.ClosePendingApprovals()
+	a.approval.Dismiss()
+	if a.status.State == status.WaitingApproval {
+		a.status.State = status.Idle
+	}
+}
+
+func (a *App) streamTick() tea.Cmd {
+	return tea.Tick(streamRenderInterval, func(time.Time) tea.Msg {
+		return streamTickMsg{}
+	})
 }
 
 func approvalID(ev protocol.Event) string {
@@ -379,12 +525,41 @@ func (a *App) layout() {
 	a.composer.SetSize(a.width - 2)
 	a.help.SetWidth(a.width)
 
-	// status(1) + approval(?) + rule(1) + help(?) + composer(?)
-	reserved := 1 + 1 + lipgloss.Height(a.help.View(a.keys)) + a.composer.Height()
-	if a.approval.Active() {
-		reserved += lipgloss.Height(a.approval.View())
+	if a.tooSmall() {
+		a.showHelp, a.showRule = false, false
+		a.transcript.SetSize(max(a.width, 1), 1)
+		return
 	}
-	a.transcript.SetSize(a.width, max(a.height-reserved, 1))
+
+	approvalH := 0
+	if a.approval.Active() {
+		approvalH = lipgloss.Height(a.approval.View())
+	}
+	composerH := a.composer.Height()
+
+	// Chrome that is nice to have but must yield to the transcript.
+	a.showRule = a.width >= 24
+	a.showHelp = a.height >= 14
+
+	reserved := func() int {
+		n := 1 + composerH + approvalH
+		if a.showRule {
+			n++
+		}
+		if a.showHelp {
+			n += lipgloss.Height(a.help.View(a.keys))
+		}
+		return n
+	}
+
+	transcriptH := a.height - reserved()
+	if transcriptH < 1 {
+		// Last resort on a short terminal: keep status, transcript,
+		// approval and composer; drop the rule and help lines.
+		a.showRule, a.showHelp = false, false
+		transcriptH = a.height - reserved()
+	}
+	a.transcript.SetSize(a.width, max(transcriptH, 1))
 }
 
 func (a *App) rule() string {
@@ -394,6 +569,16 @@ func (a *App) rule() string {
 
 // --- messages ------------------------------------------------------------
 
-type submitErrMsg struct{ err error }
+type submitErrMsg struct {
+	text string
+	err  error
+}
+
+type resolveErrMsg struct {
+	req protocol.ApprovalRequestPayload
+	err error
+}
+
+type streamTickMsg struct{}
 
 type streamClosedMsg struct{}

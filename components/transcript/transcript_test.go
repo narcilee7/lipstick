@@ -266,3 +266,72 @@ func TestScrollPages(t *testing.T) {
 		t.Fatal("scrolling down to the bottom must resume following")
 	}
 }
+
+func TestSetThemeKeepsTimeline(t *testing.T) {
+	tr := New(theme.Plain(), 50, 20)
+	tr.Apply(textDelta("hello"))
+	tr.AddUser([]protocol.Block{{Type: protocol.BlockText, Text: "q"}})
+
+	tr.SetTheme(theme.New(true))
+	if len(tr.Items()) != 2 {
+		t.Fatalf("items = %d, want 2", len(tr.Items()))
+	}
+	if !strings.Contains(tr.Content(), "hello") {
+		t.Fatal("content lost after theme swap")
+	}
+}
+
+func TestThrottledRenderWaitsForFlush(t *testing.T) {
+	tr := New(theme.Plain(), 40, 10)
+	tr.SetThrottled(true)
+	tr.Apply(textDelta("hello"))
+
+	if strings.Contains(tr.View(), "hello") {
+		t.Fatal("throttled transcript rendered before Flush")
+	}
+	tr.Flush()
+	if !strings.Contains(tr.View(), "hello") {
+		t.Fatalf("Flush did not render pending deltas:\n%s", tr.View())
+	}
+}
+
+func TestClosePendingApprovals(t *testing.T) {
+	tr := New(theme.Plain(), 50, 20)
+	for _, id := range []string{"ap-1", "ap-2"} {
+		tr.Apply(protocol.Event{Type: protocol.EventApprovalRequest, Payload: protocol.ApprovalRequestPayload{ApprovalID: id}})
+	}
+
+	if n := tr.ClosePendingApprovals(); n != 2 {
+		t.Fatalf("closed %d approvals, want 2", n)
+	}
+	if _, ok := tr.PendingApproval(); ok {
+		t.Fatal("approval still pending after close")
+	}
+	for _, it := range tr.Items() {
+		if !it.Resolved || it.Decision != protocol.DecisionCancel {
+			t.Fatalf("item = %+v", it)
+		}
+	}
+	if n := tr.ClosePendingApprovals(); n != 0 {
+		t.Fatalf("second close reported %d changes", n)
+	}
+}
+
+func TestUnresolveApprovalRollsBack(t *testing.T) {
+	tr := New(theme.Plain(), 50, 20)
+	tr.Apply(protocol.Event{Type: protocol.EventApprovalRequest, Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-8"}})
+	tr.ResolveApproval("ap-8", protocol.DecisionAllowOnce)
+
+	if !tr.UnresolveApproval("ap-8") {
+		t.Fatal("unresolve reported no change")
+	}
+	if req, ok := tr.PendingApproval(); !ok || req.ApprovalID != "ap-8" {
+		t.Fatalf("pending = %+v, %v", req, ok)
+	}
+	if tr.UnresolveApproval("ap-8") {
+		t.Fatal("second unresolve reported a change")
+	}
+	if tr.UnresolveApproval("missing") {
+		t.Fatal("unresolved an unknown approval")
+	}
+}
