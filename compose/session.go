@@ -76,7 +76,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	if err != nil {
 		return nil, err
 	}
-	setup, err = applyPlacement(ctx, setup, p.Def, p.Workspace)
+	setup, err = applyPlacement(ctx, setup, p.Def, p.Workspace, remoteOptions{TunnelPort: p.MCPPort, Token: p.MCPToken})
 	if err != nil {
 		setup.Close()
 		return nil, err
@@ -91,9 +91,17 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		}
 	}()
 	closers = append(closers, func() error { setup.Close(); return nil })
+	closers = append(closers, func() error { p.Close(); return nil })
 
 	if werr := binder.Write(p.Workspace, p.Plan); werr != nil {
 		return nil, werr
+	}
+	remote := setup.remote
+	if remote {
+		// The engine's world is the remote workspace; project there too.
+		if perr := projectRemote(ctx, p.Placement.ssh, p.Plan); perr != nil {
+			return nil, perr
+		}
 	}
 
 	// One broker is shared by the driver's decision path and by every surface
@@ -130,14 +138,18 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 			return nil, err
 		}
 	}
-	// Adopt anything already in the workspace before overwriting it: the
-	// workspace is persistent, and edits from the previous run are the newest
-	// truth.
-	if _, cerr := memStore.Capture(ctx, p.Workspace); cerr != nil {
-		return nil, cerr
-	}
-	if merr := memStore.Materialize(ctx, p.Workspace); merr != nil {
-		return nil, merr
+	if !remote {
+		// Adopt anything already in the workspace before overwriting it: the
+		// workspace is persistent, and edits from the previous run are the
+		// newest truth.
+		if _, cerr := memStore.Capture(ctx, p.Workspace); cerr != nil {
+			return nil, cerr
+		}
+		if merr := memStore.Materialize(ctx, p.Workspace); merr != nil {
+			return nil, merr
+		}
+	} else {
+		setup.notice += "; remote placement: memory files are not materialized on the remote host (per-turn context still applies)"
 	}
 
 	cfg := host.Config{
@@ -189,7 +201,10 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, delegateConfig{
+	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, planeTransport{
+		HTTPListener: p.MCPListener,
+		Token:        p.MCPToken,
+	}, delegateConfig{
 		Command:       opts.DelegateAgent,
 		Events:        eventLog,
 		ParentSession: sessionID,
@@ -198,6 +213,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	if err != nil {
 		return nil, err
 	}
+	// The plane owns the remote listener from here; the Prepared must not
+	// close it again.
+	p.MCPListener = nil
 	closers = append(closers, func() error { return plane.Close(context.Background()) })
 
 	h, err := host.New(cfg)

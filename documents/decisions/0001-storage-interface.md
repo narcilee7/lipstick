@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted；`RegistryStore` 单一接口部分由 [ADR-0007](./0007-storage-v2.md) 替代（端口按聚合拆分 + 显式事务 + DTO 分层），其余结论仍然有效
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §8/§13；[事件模型调研](../../research/2026-12-12-event-models.md)（CursorEventLog 模式）；[Go 轮子调研](../../research/2026-12-12-go-wheels.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §8/§13；[事件模型调研](../research/2026-12-12-event-models.md)（CursorEventLog 模式）；[Go 轮子调研](../research/2026-12-12-go-wheels.md)
 
 ## 背景
 

@@ -18,6 +18,7 @@ import (
 type placementDecision struct {
 	kind  string
 	image string
+	ssh   *agent.SSHEnvironment
 }
 
 // resolvePlacement folds per-environment requests into one harness placement.
@@ -29,8 +30,15 @@ func resolvePlacement(def agent.Definition) (placementDecision, error) {
 		case "", agent.PlacementLocal:
 			continue
 		case agent.PlacementSSH:
-			return out, fmt.Errorf("environment %q: harness placement ssh is not implemented; "+
-				"run lipstick where the world is, or use a local harness with remote tools", env.Name)
+			if env.SSH == nil {
+				return out, fmt.Errorf("environment %q: placement ssh needs an ssh block", env.Name)
+			}
+			if out.kind == agent.PlacementContainer {
+				return out, fmt.Errorf("environment %q: ssh placement conflicts with container placement", env.Name)
+			}
+			out.kind = agent.PlacementSSH
+			cfg := *env.SSH
+			out.ssh = &cfg
 		case agent.PlacementContainer:
 			if out.kind == agent.PlacementContainer && out.image != "" && env.Image != "" && out.image != env.Image {
 				return out, fmt.Errorf("environment %q: container image %q conflicts with %q", env.Name, env.Image, out.image)
@@ -52,12 +60,39 @@ func resolvePlacement(def agent.Definition) (placementDecision, error) {
 	return out, nil
 }
 
+// remoteOptions carry the loopback MCP ingress to a remote engine: the port is
+// forwarded back through ssh and the token guards the tunneled endpoint.
+type remoteOptions struct {
+	TunnelPort int
+	Token      string
+}
+
 // applyPlacement turns the decision into a process wrapper, reusing the
 // container sandbox backend (the harness is just another process inside it).
-func applyPlacement(ctx context.Context, setup sandboxSetup, def agent.Definition, workspace string) (sandboxSetup, error) {
+func applyPlacement(ctx context.Context, setup sandboxSetup, def agent.Definition, workspace string, remote remoteOptions) (sandboxSetup, error) {
 	decision, err := resolvePlacement(def)
 	if err != nil {
 		return setup, err
+	}
+	if decision.kind == agent.PlacementSSH {
+		if setup.kind == "host" || setup.kind == "container" {
+			return setup, fmt.Errorf("sandbox enforcement %q conflicts with harness placement ssh: "+
+				"a local sandbox cannot wrap a remote process", setup.kind)
+		}
+		wrap, err := sshWrapper(decision.ssh, decision.ssh.Root, remote)
+		if err != nil {
+			return setup, err
+		}
+		setup.wrap = wrap
+		setup.kind = "ssh"
+		setup.remote = true
+		note := fmt.Sprintf("harness placement: ssh (%s@%s)", decision.ssh.User, decision.ssh.Addr)
+		if setup.notice == "" {
+			setup.notice = note
+		} else {
+			setup.notice += "; " + note
+		}
+		return setup, nil
 	}
 	if decision.kind != agent.PlacementContainer {
 		return setup, nil

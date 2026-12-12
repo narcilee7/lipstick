@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §3.3、§5、§12；[双工 Channel 调研](../../research/2026-12-12-duplex-channels.md) §5.7；[Gateway 调研](../../research/2026-12-12-gateway.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §3.3、§5、§12；[双工 Channel 调研](../research/2026-12-12-duplex-channels.md) §5.7；[Gateway 调研](../research/2026-12-12-gateway.md)
 
 ## 背景
 

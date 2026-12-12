@@ -104,3 +104,15 @@ func TestCommandDirOutsideWorkspaceIsRejected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A remote daemon target is probed at construction: an unreachable cloud host
+// fails at startup, not on the first command.
+func TestRemoteDaemonUnreachable(t *testing.T) {
+	_, err := container.New(container.Options{DockerHost: "tcp://127.0.0.1:1"})
+	if err == nil {
+		t.Fatal("unreachable remote daemon accepted")
+	}
+	if !strings.Contains(err.Error(), "daemon") && !errors.Is(err, sandbox.ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+}

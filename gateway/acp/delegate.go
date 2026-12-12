@@ -14,7 +14,7 @@ import (
 // Delegate runs one subtask on an external ACP agent and records everything that
 // agent does as canonical events under a lipstick session id.
 //
-// This is the composition half of ADR-0011: our agent gets a hand it did not
+// This is the composition half of ADR-0037: our agent gets a hand it did not
 // have, and the work is not a black box — it lands in the same event log as our
 // own turns, so a delegated step is replayable and auditable.
 type Delegate struct {

@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §10、[ADR-0004](./0004-gateway-has-no-model-layer.md)、[ADR-0011](./0011-turn-context-assembly.md)、[ADR-0017](./0017-serve.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §10、[ADR-0004](./0004-gateway-has-no-model-layer.md)、[ADR-0011](./0011-turn-context-assembly.md)、[ADR-0017](./0017-serve.md)
 
 ## 背景
 

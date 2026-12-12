@@ -122,7 +122,7 @@ func (s *Server) handleInitialize(ctx context.Context, conn *jsonrpc2.Conn, req 
 	_ = conn.Reply(ctx, req.ID, InitializeResponse{
 		ProtocolVersion: ProtocolVersion,
 		AgentCapabilities: AgentCapabilities{
-			// session/load is not wired yet (ADR-0011 gap A6); claiming it
+			// session/load is not wired yet (ADR-0037 gap A6); claiming it
 			// would make editors offer "resume" and then fail.
 			LoadSession: false,
 			PromptCapabilities: PromptCapabilities{

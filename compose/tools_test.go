@@ -34,7 +34,7 @@ func TestToolPlaneServesWorkspaceTools(t *testing.T) {
 	socket := tempSocket(t)
 
 	ctx := context.Background()
-	plane, err := startToolPlane(ctx, agent.Definition{}, workspace, socket, "test", nil)
+	plane, err := startToolPlane(ctx, agent.Definition{}, workspace, socket, "test", nil, planeTransport{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestToolPlaneServesWorkspaceTools(t *testing.T) {
 func TestToolPlaneCloseRemovesSocket(t *testing.T) {
 	workspace := t.TempDir()
 	socket := tempSocket(t)
-	plane, err := startToolPlane(context.Background(), agent.Definition{}, workspace, socket, "test", nil)
+	plane, err := startToolPlane(context.Background(), agent.Definition{}, workspace, socket, "test", nil, planeTransport{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestToolPlaneBindsDeclaredBrowser(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	plane, err := startToolPlane(ctx, def, workspace, socket, "test", nil)
+	plane, err := startToolPlane(ctx, def, workspace, socket, "test", nil, planeTransport{})
 	if err != nil {
 		t.Skipf("browser unavailable: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestDuplicateToolPrefixIsRejected(t *testing.T) {
 	def := agent.Definition{Environments: []agent.Environment{{
 		Kind: agent.EnvBrowser, Name: "ws", Browser: &agent.BrowserEnvironment{},
 	}}}
-	if _, err := startToolPlane(context.Background(), def, t.TempDir(), tempSocket(t), "test", nil); err == nil {
+	if _, err := startToolPlane(context.Background(), def, t.TempDir(), tempSocket(t), "test", nil, planeTransport{}); err == nil {
 		t.Fatal("an environment colliding with the workspace prefix was accepted")
 	}
 }

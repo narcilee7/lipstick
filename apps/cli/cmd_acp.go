@@ -3,7 +3,7 @@ package main
 // The ACP command is a transport shim, not product logic: it exposes a lipstick
 // agent to an ACP client (an editor or another orchestrator) over stdio.
 //
-// Mapping decisions live in gateway/acp and ADR-0011. Composition lives in
+// Mapping decisions live in gateway/acp and ADR-0037. Composition lives in
 // compose; this file only wires flags to those two and keeps stdout
 // clean, because stdout is the protocol channel.
 

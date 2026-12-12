@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[ADR-0004](./0004-gateway-has-no-model-layer.md)（gateway 无模型层）、[ADR-0003](./0003-compose-not-build.md)（不自研传输与协议）、[架构 v2](../../archirecture/2026-12-12-v2.md) §3.3
+- 关联：[ADR-0004](./0004-gateway-has-no-model-layer.md)（gateway 无模型层）、[ADR-0003](./0003-compose-not-build.md)（不自研传输与协议）、[架构 v2](../archirecture/2026-12-12-v2.md) §3.3
 
 ## 背景
 

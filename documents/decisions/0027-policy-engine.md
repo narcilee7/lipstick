@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §7、[ADR-0009](./0009-environment-and-sandbox.md)、[ADR-0017](./0017-serve.md)、[ADR-0022](./0022-codex-sandbox-policy.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §7、[ADR-0009](./0009-environment-and-sandbox.md)、[ADR-0017](./0017-serve.md)、[ADR-0022](./0022-codex-sandbox-policy.md)
 
 ## 背景
 

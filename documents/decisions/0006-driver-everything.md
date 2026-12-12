@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：ADR-0001（storage 端口）、ADR-0003（compose not build）；[双工 channel 调研](../../research/2026-12-12-duplex-channels.md)、[gateway 调研](../../research/2026-12-12-gateway.md)、[sandbox 调研](../../research/2026-12-12-sandbox.md)
+- 关联：ADR-0001（storage 端口）、ADR-0003（compose not build）；[双工 channel 调研](../research/2026-12-12-duplex-channels.md)、[gateway 调研](../research/2026-12-12-gateway.md)、[sandbox 调研](../research/2026-12-12-sandbox.md)
 
 ## 背景
 

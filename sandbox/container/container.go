@@ -43,6 +43,9 @@ type Options struct {
 	User string
 	// NoPull adds --pull=never so a missing image fails instead of pulling.
 	NoPull bool
+	// DockerHost targets a remote daemon (DOCKER_HOST). The docker CLI streams
+	// stdio over ssh/TCP, so the sandbox is "cloud" without a vendor SDK.
+	DockerHost string
 }
 
 // Backend runs sandboxed commands inside a container.
@@ -74,7 +77,9 @@ func New(opts Options) (*Backend, error) {
 	// startup error instead of a first-command error.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "info", "--format", "{{.ServerVersion}}").Output()
+	probe := exec.CommandContext(ctx, bin, "info", "--format", "{{.ServerVersion}}")
+	probe.Env = dockerEnv(opts.DockerHost)
+	out, err := probe.Output()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s daemon is not reachable: %v", sandbox.ErrUnavailable, name, err)
 	}
@@ -236,8 +241,9 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 	out.Stdout = cmd.Stdout
 	out.Stderr = cmd.Stderr
 	// The container environment is explicit: no host environment is inherited
-	// by the CLI and then forwarded.
-	out.Env = nil
+	// by the CLI and then forwarded. The docker client itself still needs the
+	// host environment (PATH/HOME/certs) when targeting a remote daemon.
+	out.Env = dockerEnv(b.opts.DockerHost)
 
 	cleanup := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -286,6 +292,16 @@ func sandboxEnv(env []string) []string {
 		}
 	}
 	return out
+}
+
+// dockerEnv returns the environment for the docker CLI. Without a remote host,
+// nil means "inherit", matching the local behavior. With one, the host
+// environment is preserved (PATH/HOME/DOCKER_CERT_PATH) and DOCKER_HOST added.
+func dockerEnv(host string) []string {
+	if strings.TrimSpace(host) == "" {
+		return nil
+	}
+	return append(os.Environ(), "DOCKER_HOST="+host)
 }
 
 func randomSuffix() string {

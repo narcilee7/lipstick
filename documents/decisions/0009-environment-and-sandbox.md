@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §9；[Sandbox 调研](../../research/2026-12-12-sandbox.md)；[ADR-0003](./0003-compose-not-build.md)；[ADR-0006](./0006-driver-everything.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §9；[Sandbox 调研](../research/2026-12-12-sandbox.md)；[ADR-0003](./0003-compose-not-build.md)；[ADR-0006](./0006-driver-everything.md)
 
 ## 背景
 

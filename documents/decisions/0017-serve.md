@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §14 Phase 03、[ADR-0003](./0003-compose-not-build.md)、[ADR-0015](./0015-cli-layering.md)、[ADR-0016](./0016-tui-surface.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §14 Phase 03、[ADR-0003](./0003-compose-not-build.md)、[ADR-0015](./0015-cli-layering.md)、[ADR-0016](./0016-tui-surface.md)
 
 ## 背景
 

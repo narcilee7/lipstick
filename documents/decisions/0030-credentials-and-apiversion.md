@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 状态：accepted
-- 关联：[架构 v2](../../archirecture/2026-12-12-v2.md) §8、[ADR-0010](./0010-resource-projection.md)、[ADR-0027](./0027-policy-engine.md)
+- 关联：[架构 v2](../archirecture/2026-12-12-v2.md) §8、[ADR-0010](./0010-resource-projection.md)、[ADR-0027](./0027-policy-engine.md)
 
 ## 背景
 

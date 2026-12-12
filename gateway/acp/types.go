@@ -1,7 +1,7 @@
 // Package acp is the gateway's Agent Client Protocol ingress: it exposes
 // lipstick sessions to ACP clients (editors, orchestrators) and, in the other
 // direction, is the shape we use to delegate to external ACP agents
-// (ADR-0011).
+// (ADR-0037).
 //
 // Protocol framing and JSON-RPC 2.0 come from github.com/sourcegraph/jsonrpc2
 // (ADR-0003); the ACP message shapes are mirrored here, not hand-rolled from
@@ -10,7 +10,7 @@
 //
 // This package owns the mapping, which is the only interesting part: ACP is a
 // much finer-grained event model than ours, and every mapping decision is
-// documented in ADR-0011.
+// documented in ADR-0037.
 package acp
 
 import "encoding/json"
@@ -77,7 +77,7 @@ type InitializeResponse struct {
 // AgentCapabilities mirrors the v1 fields we actually implement.
 type AgentCapabilities struct {
 	// LoadSession: we can resume a session by id. Off until session/load is
-	// wired (ADR-0011 gap A6).
+	// wired (ADR-0037 gap A6).
 	LoadSession bool `json:"loadSession,omitempty"`
 	// PromptCapabilities describes content this ingress accepts in prompts.
 	PromptCapabilities PromptCapabilities `json:"promptCapabilities,omitempty"`

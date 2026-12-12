@@ -18,13 +18,16 @@ package mcp
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -149,6 +152,57 @@ func (s *Server) Serve(ctx context.Context, socketPath string) error {
 		_ = ln.Close()
 	}()
 	return s.ServeListener(ctx, ln)
+}
+
+// ListenTCP binds a loopback HTTP ingress. It exists for remote harness
+// placement: the engine cannot reach a local Unix socket, but an ssh reverse
+// tunnel can carry a loopback TCP port to it.
+func ListenTCP(addr string) (net.Listener, error) {
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	return net.Listen("tcp", addr)
+}
+
+// ServeHTTP exposes the registry over MCP Streamable HTTP. The token, when set,
+// is required as a Bearer credential: a tunnel makes the port reachable from
+// another host, so file permissions are no longer the access control.
+func (s *Server) ServeHTTP(ctx context.Context, ln net.Listener, token string) error {
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server {
+		return s.SDKServer()
+	}, &sdkmcp.StreamableHTTPOptions{Stateless: true})
+
+	srv := &http.Server{
+		Handler:           bearerGuard(handler, token),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	err := srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+func bearerGuard(next http.Handler, token string) http.Handler {
+	if token == "" {
+		return next
+	}
+	want := "Bearer " + token
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("Authorization")
+		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(got)), []byte(want)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Bridge connects a harness's stdio to an ingress socket, passing MCP framing

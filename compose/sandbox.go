@@ -29,10 +29,13 @@ type sandboxSetup struct {
 	wrap   harness.ProcessWrapper
 	engine map[string]any // harness-native policy (Codex sandboxPolicy)
 	notice string
-	// kind is "host", "container", "harness" or "" (none). Placement has to
-	// know which one it is looking at.
-	kind  string
-	close func()
+	// kind is "host", "container", "harness", "ssh" or "" (none). Placement
+	// has to know which one it is looking at.
+	kind string
+	// remote marks a harness that runs off-host: the tool plane's MCP ingress
+	// is local-only and memory files cannot be materialized where it runs.
+	remote bool
+	close  func()
 }
 
 func (s sandboxSetup) Close() {
@@ -84,7 +87,10 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 			return noop, fmt.Errorf("sandbox: container enforcement requires sandbox.image "+
 				"(an image containing the %q binary on PATH)", harnessName)
 		}
-		backend, err := sandboxcontainer.New(sandboxcontainer.Options{Image: policy.Image})
+		backend, err := sandboxcontainer.New(sandboxcontainer.Options{
+			Image:      policy.Image,
+			DockerHost: policy.DockerHost,
+		})
 		if err != nil {
 			return noop, fmt.Errorf("sandbox: container enforcement unavailable, refusing to run unenforced: %w", err)
 		}

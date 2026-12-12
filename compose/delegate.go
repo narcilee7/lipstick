@@ -2,7 +2,7 @@ package compose
 
 // Delegation: registering an ACP agent as a tool of our own agent.
 //
-// This is where the two ACP roles meet (ADR-0011). Our harness gets a
+// This is where the two ACP roles meet (ADR-0037). Our harness gets a
 // `delegate_task` tool; calling it spawns an external ACP agent whose file and
 // terminal calls are served by our confined ports, and whose work is appended to
 // our event log under a child session id. The result is a hand we did not have,

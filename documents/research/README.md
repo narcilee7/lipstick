@@ -5,6 +5,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [2026-12-12-managed-agent-landscape.md](./2026-12-12-managed-agent-landscape.md) | 2026 年常驻托管 Agent（managed agent）产品形态研究：Grok Bot、OpenAI Dots、Meta Muse 等，及其对 lipstick 架构的映射 |
+| [2026-12-12-competitive-gaps.md](./2026-12-12-competitive-gaps.md) | 竞品缺口对照（取代形态调研 §4.2）：连接器、主动在世、可交付宿主，以及其余未进品类的差距 |
 | [2026-12-12-harness-protocols.md](./2026-12-12-harness-protocols.md) | Harness 接入协议拆解：Pi RPC、Codex App Server、Claude Code headless/SDK、ACP 的会话模型、事件流、审批与能力协商，及对 Harness Contract 的修订建议 |
 | [2026-12-12-agent-memory.md](./2026-12-12-agent-memory.md) | Agent Memory 设计实践：文件系统即记忆 / 记忆平台 API / 自编辑内存三个流派，dreaming 离线整理、memory poisoning 安全面，及对 lipstick Memory 语义的建议 |
 | [2026-12-12-agent-memory-frontier.md](./2026-12-12-agent-memory-frontier.md) | 2026 Q4 Memory 前沿补充：DISCERN 的 preserve-at-write/resolve-at-read、MemCtrl 的用户控制、SOMem/MemSurgeon 的版本与修复、MGTM 的 summary+facts，及 memory v1 演进建议 |
