@@ -25,6 +25,8 @@ type RecordKind string
 const (
 	KindDaily   RecordKind = "daily"
 	KindCurated RecordKind = "curated"
+	KindSummary RecordKind = "summary"
+	KindFact    RecordKind = "fact"
 )
 
 // RecordStatus is the lifecycle state of a record. It is separate from the
@@ -58,6 +60,7 @@ type Record struct {
 	Revision    int          `json:"revision"`
 	Digest      string       `json:"digest"`
 	SessionID   string       `json:"session_id,omitempty"`
+	Entities    []string     `json:"entities,omitempty"`
 }
 
 type ledgerOp string
@@ -571,11 +574,11 @@ func (s *Store) HistoryForPath(_ context.Context, rel string) ([]Record, error) 
 // importLegacy migrates v0 markdown files into the ledger exactly once. It is
 // intentionally not policy-gated: the content already exists on disk, and the
 // migration's job is to prevent the first ledger write from discarding it.
-func (s *Store) importLegacy() error {
+func (s *Store) importLegacy() (bool, error) {
 	if _, _, err := lstatSafe(s.root, ledgerPath); err == nil {
-		return nil
+		return false, nil
 	} else if !errors.Is(err, ErrNotFound) {
-		return err
+		return false, err
 	}
 	l := emptyLedger()
 	now := time.Now()
@@ -598,7 +601,7 @@ func (s *Store) importLegacy() error {
 	for _, dir := range []string{DailyDir, QuarantineDir} {
 		docs, err := listDated(s.root, dir)
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, d := range docs {
 			entries := parseDailyEntries(d.content)
@@ -648,9 +651,12 @@ func (s *Store) importLegacy() error {
 		}
 	}
 	if len(l.events) == 0 {
-		return nil
+		return false, nil
 	}
-	return s.saveLedger(l)
+	if err := s.saveLedger(l); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func fileModTime(p string, fallback time.Time) time.Time {
@@ -659,4 +665,55 @@ func fileModTime(p string, fallback time.Time) time.Time {
 		return fallback
 	}
 	return info.ModTime()
+}
+
+func cleanEntities(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, e := range in {
+		e = sanitizeInline(e)
+		if e == "" {
+			continue
+		}
+		if _, ok := seen[e]; ok {
+			continue
+		}
+		seen[e] = struct{}{}
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func recordsForPathKind(l *ledger, rel string, kind RecordKind, at time.Time, includeSuperseded bool) []Record {
+	var out []Record
+	for _, r := range l.records {
+		if r.Kind != kind || r.Path != rel || !recordVisible(r, at, includeSuperseded) {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func latestForPathKind(l *ledger, rel string, kind RecordKind, at time.Time, includeSuperseded bool) (Record, bool) {
+	var best Record
+	found := false
+	for _, r := range l.records {
+		if r.Kind != kind || r.Path != rel || !recordVisible(r, at, includeSuperseded) {
+			continue
+		}
+		if !found || r.CreatedAt.After(best.CreatedAt) ||
+			(r.CreatedAt.Equal(best.CreatedAt) && r.ID > best.ID) {
+			best = r
+			found = true
+		}
+	}
+	return best, found
 }

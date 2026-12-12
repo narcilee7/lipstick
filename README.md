@@ -37,7 +37,8 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 - **Phase 01 骨架**：`protocol`（事件/输入模型）、`harness`（契约接口 + fake/pi driver）、`storage`（端口 + mem 实现 + 共享 conformance）。
 - **Gateway 契约层**：`channel`（双工 Channel 契约 + 能力梯度 + 共享 conformance）、`channel/terminal|telegram|feishu`（薄适配器，SDK 组合）、`gateway`（确定性路由、出站降级队列、审批生命周期）、`gateway/edge`（pairing / allowlist / 审计）。
 - **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、`SearchOptions.At`、dreaming 端口、`memory_search/get/write` 工具）。
-- **Capability Bridge 入口**：`capability`（工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket，SDK 组合）。
+- **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
+- **存储**：`storage`（按聚合拆分的端口 + 显式事务）、`storage/mem`、`storage/sqlite`（GORM 管元数据、事件日志显式 SQL、goose 迁移，纯 Go 无 cgo），全部跑同一套 conformance。
 
 > 自研边界见 [ADR-0003](documents/decisions/0003-compose-not-build.md)：契约与治理自研，传输与平台适配复用成熟 SDK。
 > 模型边界见 [ADR-0004](documents/decisions/0004-gateway-has-no-model-layer.md)：gateway 记录模型偏好，绝不代理模型流量。

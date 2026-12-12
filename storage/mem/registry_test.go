@@ -9,7 +9,7 @@ import (
 )
 
 func TestRegistryStore(t *testing.T) {
-	conformance.RunRegistrySuite(t, func() storage.RegistryStore {
-		return mem.NewRegistryStore()
+	conformance.RunRegistrySuite(t, func() storage.Store {
+		return mem.NewStore()
 	})
 }

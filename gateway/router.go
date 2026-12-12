@@ -26,7 +26,7 @@ func SessionKey(agentInstance, chanName string, s channel.Surface) string {
 // outbound addressing read the same rows, which is why a reply can never land
 // in a different conversation than the one it came from.
 type Router struct {
-	registry storage.RegistryStore
+	registry storage.Store
 	now      func() time.Time
 	newID    func() string
 	models   ModelResolver
@@ -72,7 +72,7 @@ func WithClock(now func() time.Time) RouterOption { return func(r *Router) { r.n
 func WithSessionIDFunc(f func() string) RouterOption { return func(r *Router) { r.newID = f } }
 
 // NewRouter builds a Router over a registry.
-func NewRouter(reg storage.RegistryStore, opts ...RouterOption) *Router {
+func NewRouter(reg storage.Store, opts ...RouterOption) *Router {
 	r := &Router{registry: reg, now: time.Now, newID: newSessionID}
 	for _, o := range opts {
 		o(r)
@@ -84,7 +84,7 @@ func NewRouter(reg storage.RegistryStore, opts ...RouterOption) *Router {
 // route row on first contact. created reports whether this call made them.
 func (r *Router) Resolve(ctx context.Context, agentInstance string, in channel.Inbound) (storage.RouteRecord, bool, error) {
 	key := SessionKey(agentInstance, in.Channel, in.Surface)
-	route, err := r.registry.GetRoute(ctx, key)
+	route, err := r.registry.Routes().Get(ctx, key)
 	if err == nil {
 		return route, false, nil
 	}
@@ -107,18 +107,23 @@ func (r *Router) Resolve(ctx context.Context, agentInstance string, in channel.I
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := r.registry.UpsertSession(ctx, storage.SessionRecord{
-		ID:              route.SessionID,
-		AgentInstanceID: agentInstance,
-		Name:            key,
-		Provider:        pref.Provider,
-		Model:           pref.Model,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}); err != nil {
-		return storage.RouteRecord{}, false, err
-	}
-	if err := r.registry.PutRoute(ctx, route); err != nil {
+	// One unit: a session without its route is unreachable, and a route
+	// without its session is a dangling address.
+	err = r.registry.WithTx(ctx, func(tx storage.Tx) error {
+		if uerr := tx.Sessions().Upsert(ctx, storage.SessionRecord{
+			ID:              route.SessionID,
+			AgentInstanceID: agentInstance,
+			Name:            key,
+			Provider:        pref.Provider,
+			Model:           pref.Model,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}); uerr != nil {
+			return uerr
+		}
+		return tx.Routes().Put(ctx, route)
+	})
+	if err != nil {
 		return storage.RouteRecord{}, false, err
 	}
 	return route, true, nil
@@ -126,12 +131,12 @@ func (r *Router) Resolve(ctx context.Context, agentInstance string, in channel.I
 
 // Lookup returns the live route for a conversation place.
 func (r *Router) Lookup(ctx context.Context, agentInstance string, in channel.Inbound) (storage.RouteRecord, error) {
-	return r.registry.GetRoute(ctx, SessionKey(agentInstance, in.Channel, in.Surface))
+	return r.registry.Routes().Get(ctx, SessionKey(agentInstance, in.Channel, in.Surface))
 }
 
 // Address is the outbound direction: which conversation a session answers in.
 func (r *Router) Address(ctx context.Context, sessionID string) (storage.RouteRecord, error) {
-	return r.registry.FindRouteBySession(ctx, sessionID)
+	return r.registry.Routes().BySession(ctx, sessionID)
 }
 
 func newSessionID() string {

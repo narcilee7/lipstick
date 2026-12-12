@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -25,15 +27,29 @@ type DreamRequest struct {
 	Daily   []Document
 }
 
-// Consolidation is a Dreamer's proposal. A nil Curated means "no change"; a
-// non-nil empty slice means "clear the curated layer".
+// Fact is one atomic fact extracted by a consolidation pass. Facts are additive
+// by default; Supersedes lets a dreamer retire earlier facts it knows are stale.
+type Fact struct {
+	Text       string
+	Entities   []string
+	ValidFrom  time.Time
+	Source     Provenance
+	Supersedes []string
+}
+
+// Consolidation is a Dreamer's proposal. A nil Curated means "leave the curated
+// layer alone"; a non-nil empty slice means "clear the curated layer". Summary
+// and Facts are optional structured layers; a dreamer may propose only those.
 type Consolidation struct {
 	Curated []byte
+	Summary string
+	Facts   []Fact
 }
 
 // Dreamer performs offline consolidation. Implementations run a cheap harness
-// over DreamRequest and return a new curated document. They must not write the
-// store themselves; Store.Dream applies the Authorizer and persists atomically.
+// over DreamRequest and return a new curated document and/or structured facts.
+// They must not write the store themselves; Store.Dream applies the Authorizer
+// and persists atomically.
 type Dreamer interface {
 	Consolidate(ctx context.Context, req DreamRequest) (Consolidation, error)
 }
@@ -47,15 +63,19 @@ type DreamOptions struct {
 	Days int
 }
 
-// DreamResult reports whether a pass changed the curated layer.
+// DreamResult reports what changed in one consolidation pass.
 type DreamResult struct {
 	Changed bool
 	Skipped bool
 	Reason  string
+	Curated bool
+	Summary bool
+	Facts   int
 }
 
 // Dream runs one consolidation pass: read curated + recent daily logs, let the
-// Dreamer propose a new curated document, then authorize and persist it.
+// Dreamer propose a new curated document and/or structured facts, then
+// authorize and persist them.
 //
 // A scope with no daily logs is skipped rather than invoking a model for an
 // empty input. Dreaming is off the critical path, so skipping is cheap.
@@ -102,12 +122,18 @@ func (s *Store) Dream(ctx context.Context, dreamer Dreamer, opts DreamOptions) (
 	if err != nil {
 		return DreamResult{}, fmt.Errorf("memory: dream: %w", err)
 	}
-	if proposal.Curated == nil {
+	hasCurated := proposal.Curated != nil
+	summaryText := strings.TrimSpace(proposal.Summary)
+	hasStructured := summaryText != "" || len(proposal.Facts) > 0
+	if !hasCurated && !hasStructured {
 		return DreamResult{Reason: "dreamer made no proposal"}, nil
 	}
-	data := normalizeDocument(proposal.Curated)
-	if len(data) > MaxFileBytes {
-		return DreamResult{}, fmt.Errorf("%w: %s", ErrTooLarge, CuratedFile)
+	var curatedData []byte
+	if hasCurated {
+		curatedData = normalizeDocument(proposal.Curated)
+		if len(curatedData) > MaxFileBytes {
+			return DreamResult{}, fmt.Errorf("%w: %s", ErrTooLarge, CuratedFile)
+		}
 	}
 
 	s.mu.Lock()
@@ -116,43 +142,219 @@ func (s *Store) Dream(ctx context.Context, dreamer Dreamer, opts DreamOptions) (
 	if err != nil {
 		return DreamResult{}, err
 	}
-	if newest, ok := newestCurated(l); ok && (newest.Status == StatusForgotten || newest.Status == StatusWithheld) {
-		return DreamResult{Skipped: true, Reason: "curated layer is forgotten or withheld"}, nil
+	if hasCurated {
+		if newest, ok := newestCurated(l); ok && (newest.Status == StatusForgotten || newest.Status == StatusWithheld) {
+			// Structured facts may still be safe, but the curated layer is
+			// under an explicit control decision. Do not resurrect it.
+			hasCurated = false
+			curatedData = nil
+		}
 	}
-	current, hasCurrent := latestCurated(l, time.Time{}, false)
-	if hasCurrent && bytes.Equal([]byte(current.Text), data) {
-		return DreamResult{Reason: "curated layer unchanged"}, nil
+
+	derived := dailyRecordIDs(l, daily)
+	result := DreamResult{}
+	var indexRecs []Record
+	if hasCurated {
+		current, hasCurrent := latestCurated(l, time.Time{}, false)
+		if hasCurrent && bytes.Equal([]byte(current.Text), curatedData) {
+			// No curated change.
+		} else if !hasCurrent && len(curatedData) == 0 {
+			// No curated change.
+		} else {
+			prov := Provenance{Source: SourceDreaming, Trust: Trusted}
+			if err := s.authorize(ctx, WriteRequest{Op: OpDream, Path: CuratedFile, Content: curatedData, Provenance: prov}); err != nil {
+				return DreamResult{}, err
+			}
+			rec := Record{
+				ID:        newRecordID(),
+				Kind:      KindCurated,
+				Path:      CuratedFile,
+				Text:      string(curatedData),
+				CreatedAt: now,
+				ValidFrom: now,
+				Status:    StatusActive,
+				Source:    prov,
+				Revision:  nextCuratedRevision(l),
+				Digest:    digestOf(string(curatedData)),
+				SessionID: SessionID(ctx),
+			}
+			if hasCurrent {
+				rec.Supersedes = []string{current.ID}
+				rec.DerivedFrom = []string{current.ID}
+				l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: current.ID, Status: StatusSuperseded, ValidUntil: &now})
+			}
+			l.events = append(l.events, ledgerEvent{Op: opPut, At: now, Record: &rec})
+			l.fold()
+			indexRecs = append(indexRecs, rec)
+			result.Curated = true
+			result.Changed = true
+		}
 	}
-	if !hasCurrent && len(data) == 0 {
-		return DreamResult{Reason: "curated layer unchanged"}, nil
+
+	unitPath := dailyPath(now)
+	summaryID := ""
+	if summaryText != "" && !suppressedSummaryExists(l, unitPath, summaryText) {
+		latest, hasLatest := latestForPathKind(l, unitPath, KindSummary, time.Time{}, false)
+		if hasLatest && latest.Text == summaryText {
+			summaryID = latest.ID
+		} else {
+			prov := Provenance{Source: SourceDreaming, Trust: Trusted}
+			if err := s.authorize(ctx, WriteRequest{Op: OpDream, Path: unitPath, Content: []byte(summaryText), Provenance: prov}); err != nil {
+				return DreamResult{}, err
+			}
+			rec := Record{
+				ID:          newRecordID(),
+				Kind:        KindSummary,
+				Path:        unitPath,
+				Text:        summaryText,
+				CreatedAt:   now,
+				ValidFrom:   now,
+				DerivedFrom: derived,
+				Status:      StatusActive,
+				Source:      prov,
+				Revision:    1,
+				Digest:      digestOf(summaryText),
+				SessionID:   SessionID(ctx),
+			}
+			if hasLatest {
+				rec.Revision = latest.Revision + 1
+				rec.Supersedes = []string{latest.ID}
+				l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: latest.ID, Status: StatusSuperseded, ValidUntil: &now})
+			}
+			l.events = append(l.events, ledgerEvent{Op: opPut, At: now, Record: &rec})
+			l.fold()
+			indexRecs = append(indexRecs, rec)
+			summaryID = rec.ID
+			result.Summary = true
+			result.Changed = true
+		}
 	}
-	prov := Provenance{Source: SourceDreaming, Trust: Trusted}
-	if err := s.authorize(ctx, WriteRequest{Op: OpDream, Path: CuratedFile, Content: data, Provenance: prov}); err != nil {
+
+	baseDerived := append([]string{}, derived...)
+	if summaryID != "" {
+		baseDerived = append(baseDerived, summaryID)
+	}
+	for _, f := range proposal.Facts {
+		text := strings.TrimRight(strings.TrimSpace(f.Text), "\n")
+		if text == "" {
+			continue
+		}
+		entities := cleanEntities(f.Entities)
+		if suppressedFactExists(l, unitPath, text, entities) {
+			continue
+		}
+		if activeFactExists(l, unitPath, text, entities) {
+			continue
+		}
+		prov := f.Source
+		if prov.Source == "" {
+			prov = Provenance{Source: SourceDreaming, Trust: Trusted}
+		}
+		prov = prov.normalize()
+		validFrom := f.ValidFrom
+		if validFrom.IsZero() {
+			validFrom = now
+		}
+		if err := s.authorize(ctx, WriteRequest{Op: OpDream, Path: unitPath, Content: []byte(text), Provenance: prov}); err != nil {
+			return DreamResult{}, err
+		}
+		rec := Record{
+			ID:          newRecordID(),
+			Kind:        KindFact,
+			Path:        unitPath,
+			Text:        text,
+			CreatedAt:   now,
+			ValidFrom:   validFrom,
+			DerivedFrom: baseDerived,
+			Status:      StatusActive,
+			Source:      prov,
+			Revision:    1,
+			Digest:      digestOf(text),
+			SessionID:   SessionID(ctx),
+			Entities:    entities,
+		}
+		for _, id := range f.Supersedes {
+			if _, ok := l.records[id]; !ok {
+				continue
+			}
+			rec.Supersedes = append(rec.Supersedes, id)
+			l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: id, Status: StatusSuperseded, ValidUntil: &now})
+		}
+		l.events = append(l.events, ledgerEvent{Op: opPut, At: now, Record: &rec})
+		l.fold()
+		indexRecs = append(indexRecs, rec)
+		result.Facts++
+		result.Changed = true
+	}
+
+	if !result.Changed {
+		return DreamResult{Reason: "ledger unchanged"}, nil
+	}
+	if err := s.saveLedger(l); err != nil {
 		return DreamResult{}, err
 	}
-	rec := Record{
-		ID:        newRecordID(),
-		Kind:      KindCurated,
-		Path:      CuratedFile,
-		Text:      string(data),
-		CreatedAt: now,
-		ValidFrom: now,
-		Status:    StatusActive,
-		Source:    prov,
-		Revision:  nextCuratedRevision(l),
-		Digest:    digestOf(string(data)),
-		SessionID: SessionID(ctx),
+	if result.Curated {
+		if err := s.rebuildCuratedView(l); err != nil {
+			return DreamResult{}, err
+		}
 	}
-	if hasCurrent {
-		rec.Supersedes = []string{current.ID}
-		rec.DerivedFrom = []string{current.ID}
-		l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: current.ID, Status: StatusSuperseded, ValidUntil: &now})
-	}
-	if err := s.appendRecord(l, rec); err != nil {
+	if err := s.indexRecords(ctx, indexRecs); err != nil {
 		return DreamResult{}, err
 	}
-	if err := s.rebuildCuratedView(l); err != nil {
-		return DreamResult{}, err
+	return result, nil
+}
+
+func dailyRecordIDs(l *ledger, docs []Document) []string {
+	paths := make(map[string]struct{}, len(docs))
+	for _, d := range docs {
+		paths[d.Path] = struct{}{}
 	}
-	return DreamResult{Changed: true}, nil
+	var out []string
+	for _, r := range l.records {
+		if r.Kind != KindDaily {
+			continue
+		}
+		if _, ok := paths[r.Path]; ok {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+func activeFactExists(l *ledger, rel, text string, entities []string) bool {
+	for _, r := range recordsForPathKind(l, rel, KindFact, time.Time{}, false) {
+		if r.Text == text && slices.Equal(cleanEntities(r.Entities), entities) {
+			return true
+		}
+	}
+	return false
+}
+
+func suppressedSummaryExists(l *ledger, rel, text string) bool {
+	digest := digestOf(text)
+	for _, r := range l.records {
+		if r.Kind != KindSummary || r.Path != rel || r.Digest != digest {
+			continue
+		}
+		if r.Status == StatusForgotten || r.Status == StatusWithheld {
+			return true
+		}
+	}
+	return false
+}
+
+func suppressedFactExists(l *ledger, rel, text string, entities []string) bool {
+	digest := digestOf(text)
+	for _, r := range l.records {
+		if r.Kind != KindFact || r.Path != rel || r.Digest != digest {
+			continue
+		}
+		if !slices.Equal(cleanEntities(r.Entities), entities) {
+			continue
+		}
+		if r.Status == StatusForgotten || r.Status == StatusWithheld {
+			return true
+		}
+	}
+	return false
 }

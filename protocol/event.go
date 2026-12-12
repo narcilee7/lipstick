@@ -37,19 +37,19 @@ func (t EventType) Durable() bool {
 // events it is assigned by the EventLog on Append, monotonic per session, gaps
 // allowed. Raw carries the harness-native payload for pass-through consumers.
 type Event struct {
-	Seq       *int64
-	SessionID string
-	RunID     string
-	Type      EventType
-	Payload   any
-	Raw       json.RawMessage
+	Seq       *int64          `json:"seq,omitempty"`
+	SessionID string          `json:"session_id"`
+	RunID     string          `json:"run_id,omitempty"`
+	Type      EventType       `json:"type"`
+	Payload   any             `json:"payload,omitempty"`
+	Raw       json.RawMessage `json:"raw,omitempty"`
 }
 
 type SystemInitPayload struct {
-	Harness        string
-	HarnessVersion string
-	Model          string
-	Capabilities   map[string]bool
+	Harness        string          `json:"harness"`
+	HarnessVersion string          `json:"harness_version"`
+	Model          string          `json:"model"`
+	Capabilities   map[string]bool `json:"capabilities,omitempty"`
 }
 
 type ToolCallStatus string
@@ -64,12 +64,12 @@ const (
 // ToolCallPayload is upserted by ToolCallID as the call progresses
 // (started -> running -> completed/failed).
 type ToolCallPayload struct {
-	ToolCallID string
-	Name       string
-	Args       json.RawMessage
-	Status     ToolCallStatus
-	Result     string
-	Error      string
+	ToolCallID string          `json:"tool_call_id"`
+	Name       string          `json:"name"`
+	Args       json.RawMessage `json:"args,omitempty"`
+	Status     ToolCallStatus  `json:"status"`
+	Result     string          `json:"result,omitempty"`
+	Error      string          `json:"error,omitempty"`
 }
 
 type ApprovalKind string
@@ -81,10 +81,10 @@ const (
 )
 
 type ApprovalRequestPayload struct {
-	ApprovalID string
-	Kind       ApprovalKind
-	Title      string
-	Detail     json.RawMessage
+	ApprovalID string          `json:"approval_id"`
+	Kind       ApprovalKind    `json:"kind"`
+	Title      string          `json:"title"`
+	Detail     json.RawMessage `json:"detail,omitempty"`
 }
 
 type ApprovalDecision string
@@ -98,26 +98,26 @@ const (
 )
 
 type ApprovalResolvedPayload struct {
-	ApprovalID string
-	Decision   ApprovalDecision
-	Reason     string
+	ApprovalID string           `json:"approval_id"`
+	Decision   ApprovalDecision `json:"decision"`
+	Reason     string           `json:"reason,omitempty"`
 }
 
 type TurnCompletedPayload struct {
-	StopReason string
+	StopReason string `json:"stop_reason"`
 }
 
 type ErrorPayload struct {
-	Message   string
-	Retryable bool
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable,omitempty"`
 }
 
 type UsagePayload struct {
-	InputTokens  int
-	OutputTokens int
-	CacheRead    int
-	CacheWrite   int
-	CostUSD      float64
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CacheRead    int     `json:"cache_read,omitempty"`
+	CacheWrite   int     `json:"cache_write,omitempty"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
 }
 
 // ProgressPayload is a heartbeat from long-running activity (command
@@ -135,20 +135,20 @@ const (
 )
 
 type SessionStatePayload struct {
-	Kind   SessionStateKind
-	Detail string
+	Kind   SessionStateKind `json:"kind"`
+	Detail string           `json:"detail,omitempty"`
 }
 
 type TextDeltaPayload struct {
-	Delta string
+	Delta string `json:"delta"`
 }
 
 // AuditPayload is one gateway audit record: channel traffic, edge decisions.
 type AuditPayload struct {
-	Kind      string // "inbound" | "outbound" | "authn" | "authz" | "pairing"
-	Principal string
-	Channel   string
-	Surface   string
-	Outcome   string // "ok" | "denied" | "queued" | "expired" | ...
-	Detail    string
+	Kind      string `json:"kind"` // "inbound" | "outbound" | "authn" | "authz" | "pairing"
+	Principal string `json:"principal,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	Surface   string `json:"surface,omitempty"`
+	Outcome   string `json:"outcome,omitempty"` // "ok" | "denied" | "queued" | "expired" | ...
+	Detail    string `json:"detail,omitempty"`
 }

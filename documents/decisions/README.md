@@ -9,4 +9,6 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0003](./0003-compose-not-build.md) | 网关边界：只自研契约与治理，传输/适配一律组合成熟 SDK | accepted |
 | [0004](./0004-gateway-has-no-model-layer.md) | Gateway 不含模型层：只记录模型偏好，不代理/不做 fallback | accepted |
 | [0005](./0005-model-gateway-is-its-own-module.md) | 模型网关独立 module/进程，仅以 OpenAI 兼容端点接触 lipstick | accepted |
+| [0006](./0006-driver-everything.md) | 一切可变外部依赖 driver 化：端口契约 + 能力声明 + conformance | accepted |
+| [0007](./0007-storage-v2.md) | 存储 v2：端口按聚合拆分、DTO 与域分离、显式事务、生成式查询 | accepted |
 | [0006](./0006-driver-everything.md) | 一切可变外部依赖统一 driver 化：端口契约 + 能力声明 + 共享 conformance；channel 三层接入与桥接 kit | accepted |

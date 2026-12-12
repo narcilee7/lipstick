@@ -13,7 +13,7 @@ import (
 
 type fixture struct {
 	guard    *edge.Guard
-	registry *mem.RegistryStore
+	registry *mem.Store
 	audits   []edge.AuditEntry
 	requests []edge.PairingRequest
 
@@ -25,7 +25,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{
-		registry: mem.NewRegistryStore(),
+		registry: mem.NewStore(),
 		now:      time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC),
 		codes:    []string{"111111", "222222", "333333"},
 	}
@@ -169,10 +169,10 @@ func TestAllowlistDeniesPairedPrincipal(t *testing.T) {
 
 	// Seed a paired identity directly: the deny path is what is under test.
 	now := f.now
-	if err := f.registry.UpsertPrincipal(ctx, storage.PrincipalRecord{ID: "owner", DisplayName: "owner", CreatedAt: now}); err != nil {
+	if err := f.registry.Identities().UpsertPrincipal(ctx, storage.PrincipalRecord{ID: "owner", DisplayName: "owner", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.registry.BindIdentity(ctx, storage.IdentityBinding{PrincipalID: "owner", Channel: "telegram", UserID: "42", CreatedAt: now}); err != nil {
+	if err := f.registry.Identities().Bind(ctx, storage.IdentityBinding{PrincipalID: "owner", Channel: "telegram", UserID: "42", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 

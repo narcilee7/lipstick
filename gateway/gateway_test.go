@@ -71,7 +71,7 @@ func (a *approver) decisions() []decision {
 
 type fixture struct {
 	svc      *gateway.Service
-	registry *mem.RegistryStore
+	registry *mem.Store
 	events   *mem.EventLog
 	outbox   *gateway.MemoryOutbox
 	sink     *sink
@@ -83,7 +83,7 @@ type fixture struct {
 func newFixture(t *testing.T, caps channel.Capabilities, opts ...func(*gateway.Config)) *fixture {
 	t.Helper()
 	f := &fixture{
-		registry: mem.NewRegistryStore(),
+		registry: mem.NewStore(),
 		events:   mem.NewEventLog(),
 		outbox:   gateway.NewMemoryOutbox(10),
 		sink:     &sink{},
@@ -160,7 +160,7 @@ func TestInboundCreatesSessionOnce(t *testing.T) {
 			t.Fatalf("session id changed across messages: %q vs %q", turn.sessionID, turns[0].sessionID)
 		}
 	}
-	routes, err := f.registry.ListRoutes(ctx, "main")
+	routes, err := f.registry.Routes().ListByInstance(ctx, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestCapabilityDegradationQueuesThenFlushes(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, err := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, err := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestApprovalRendersControlsWhenSupported(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 
 	if err := f.svc.DispatchEvent(ctx, route.SessionID, protocol.Event{
 		Type: protocol.EventApprovalRequest,
@@ -249,7 +249,7 @@ func TestApprovalDegradesToReplyGrammar(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err := f.svc.DispatchEvent(ctx, route.SessionID, protocol.Event{
 		Type: protocol.EventApprovalRequest,
 		Payload: protocol.ApprovalRequestPayload{
@@ -276,7 +276,7 @@ func TestInteractionResolvesApprovalAndAcks(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err := f.svc.DispatchEvent(ctx, route.SessionID, protocol.Event{
 		Type: protocol.EventApprovalRequest,
 		Payload: protocol.ApprovalRequestPayload{
@@ -317,7 +317,7 @@ func TestTypedApprovalReplyResolvesApproval(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err := f.svc.DispatchEvent(ctx, route.SessionID, protocol.Event{
 		Type:    protocol.EventApprovalRequest,
 		Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-3", Title: "rm"},
@@ -345,7 +345,7 @@ func TestApprovalTimeoutAutoDeclines(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err := f.svc.DispatchEvent(ctx, route.SessionID, protocol.Event{
 		Type:    protocol.EventApprovalRequest,
 		Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-9", Title: "rm"},
@@ -380,7 +380,7 @@ func TestHostResolvedApprovalCancelsTimeout(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err := f.svc.DispatchEvent(ctx, route.SessionID, protocol.Event{
 		Type:    protocol.EventApprovalRequest,
 		Payload: protocol.ApprovalRequestPayload{ApprovalID: "ap-2", Title: "rm"},
@@ -400,7 +400,7 @@ func TestHostResolvedApprovalCancelsTimeout(t *testing.T) {
 }
 
 func TestPairingRequiredRepliesInsteadOfSilence(t *testing.T) {
-	reg := mem.NewRegistryStore()
+	reg := mem.NewStore()
 	f := newFixture(t, fake.AllCaps(), func(cfg *gateway.Config) {
 		cfg.Guard = edge.New(edge.Config{
 			Registry:       reg,
@@ -483,11 +483,11 @@ func TestModelPreferenceIsRecordedOnTheSession(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, err := f.registry.GetRoute(ctx, "main::fake:dm:u1")
+	route, err := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := f.registry.GetSession(ctx, route.SessionID)
+	rec, err := f.registry.Sessions().Get(ctx, route.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,8 +504,8 @@ func TestModelPreferenceDefaultsToHarnessDefault(t *testing.T) {
 	if err := f.svc.HandleInbound(ctx, textInbound("fake", "u1", "hi")); err != nil {
 		t.Fatal(err)
 	}
-	route, _ := f.registry.GetRoute(ctx, "main::fake:dm:u1")
-	rec, err := f.registry.GetSession(ctx, route.SessionID)
+	route, _ := f.registry.Routes().Get(ctx, "main::fake:dm:u1")
+	rec, err := f.registry.Sessions().Get(ctx, route.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,15 +43,17 @@ vet:
 	$(GO) vet $(PKG)
 
 lint:
-	@bin="$(LINT)"; \
-	if ! command -v "$$bin" >/dev/null 2>&1 && [ ! -x "$$bin" ]; then \
-		bin="$$($(GO) env GOPATH)/bin/$$bin"; \
+	@bin=$$(command -v "$(LINT)" 2>/dev/null); \
+	if [ -z "$$bin" ]; then \
+		cand="$$($(GO) env GOPATH)/bin/$(LINT)"; \
+		[ -x "$$cand" ] && bin="$$cand"; \
 	fi; \
-	if [ ! -x "$$bin" ]; then \
-		echo "golangci-lint not found; install with:" >&2; \
+	if [ -z "$$bin" ]; then \
+		echo "$(LINT) not found; install with:" >&2; \
 		echo "  go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest" >&2; \
 		exit 1; \
 	fi; \
+	echo "$(LINT) ($$bin)"; \
 	"$$bin" run $(PKG)
 
 fmt:

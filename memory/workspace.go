@@ -146,6 +146,7 @@ func (s *Store) Capture(ctx context.Context, workspace string) (CaptureResult, e
 	prov := Provenance{Source: SourceAgent, Ref: "workspace", Trust: Trusted}
 	states := make(map[string]bool) // true = written, false = unchanged
 	changed := false
+	var indexRecs []Record
 
 	for _, d := range docs {
 		if err := ctx.Err(); err != nil {
@@ -192,6 +193,7 @@ func (s *Store) Capture(ctx context.Context, workspace string) (CaptureResult, e
 			}
 			l.events = append(l.events, ledgerEvent{Op: opPut, At: now, Record: &rec})
 			l.fold()
+			indexRecs = append(indexRecs, rec)
 			states[d.path] = true
 			changed = true
 		default:
@@ -261,6 +263,7 @@ func (s *Store) Capture(ctx context.Context, workspace string) (CaptureResult, e
 					l.events = append(l.events, ledgerEvent{Op: opStatus, At: now, ID: existing.ID, Status: StatusSuperseded, ValidUntil: &now})
 				}
 				l.fold()
+				indexRecs = append(indexRecs, rec)
 				pathChanged = true
 				changed = true
 			}
@@ -280,6 +283,9 @@ func (s *Store) Capture(ctx context.Context, workspace string) (CaptureResult, e
 			return CaptureResult{}, err
 		}
 		if err := s.rebuildViews(l); err != nil {
+			return CaptureResult{}, err
+		}
+		if err := s.indexRecords(ctx, indexRecs); err != nil {
 			return CaptureResult{}, err
 		}
 	}

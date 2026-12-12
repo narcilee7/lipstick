@@ -55,6 +55,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lipstick-dev/lipstick/memory/vector"
 )
 
 const (
@@ -141,6 +143,9 @@ type Entry struct {
 	At         time.Time
 	Text       string
 	Provenance Provenance
+	// Entities are optional host-supplied entity names for graph resolution.
+	// The memory layer does not extract them with a model.
+	Entities []string
 }
 
 // Errors reported by the memory layer.
@@ -204,6 +209,17 @@ func WithAuthorizer(a Authorizer) Option {
 	return func(s *Store) { s.auth = a }
 }
 
+// WithSemanticIndex enables optional vector retrieval. The memory layer never
+// owns a model endpoint: the host supplies the Embedder and an Index
+// implementation. Writes embed and upsert; Forget/Purge delete; Erase clears.
+// If either dependency is nil, semantic search reports that it is unavailable.
+func WithSemanticIndex(embedder vector.Embedder, index vector.Index) Option {
+	return func(s *Store) {
+		s.embedder = embedder
+		s.vecIndex = index
+	}
+}
+
 // Store is one memory scope. The Host decides the scope (an agent instance,
 // optionally narrowed to a principal) and gives each scope its own directory.
 // Sessions never share a Store by accident; they share one deliberately.
@@ -217,6 +233,9 @@ type Store struct {
 
 	incogMu   sync.RWMutex
 	incognito map[string]bool
+
+	embedder vector.Embedder
+	vecIndex vector.Index
 }
 
 // Open prepares a durable memory directory and returns its Store. The
@@ -238,8 +257,8 @@ func Open(root string, opts ...Option) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("memory: resolve root: %w", err)
 	}
-	if err := os.Chmod(resolved, DirMode); err != nil {
-		return nil, fmt.Errorf("memory: secure root: %w", err)
+	if chmodErr := os.Chmod(resolved, DirMode); chmodErr != nil {
+		return nil, fmt.Errorf("memory: secure root: %w", chmodErr)
 	}
 	s := &Store{root: resolved, incognito: make(map[string]bool)}
 	for _, opt := range opts {
@@ -247,8 +266,14 @@ func Open(root string, opts ...Option) (*Store, error) {
 	}
 	// v0 stores (markdown only) are imported once so the first ledger write
 	// cannot overwrite entries that predate the ledger.
-	if err := s.importLegacy(); err != nil {
+	imported, err := s.importLegacy()
+	if err != nil {
 		return nil, err
+	}
+	if imported && s.SemanticSearchEnabled() {
+		if err := s.ReindexSemantic(context.Background()); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -291,6 +316,7 @@ func (s *Store) AppendDaily(ctx context.Context, e Entry) (string, error) {
 		Revision:  1,
 		Digest:    digestOf(text),
 		SessionID: SessionID(ctx),
+		Entities:  cleanEntities(e.Entities),
 	}
 	block := []byte(formatRecordEntry(record))
 
@@ -314,6 +340,9 @@ func (s *Store) AppendDaily(ctx context.Context, e Entry) (string, error) {
 	}
 	if err := atomicWrite(s.root, rel, data); err != nil {
 		return "", fmt.Errorf("memory: append %s: %w", rel, err)
+	}
+	if err := s.indexRecords(ctx, []Record{record}); err != nil {
+		return "", err
 	}
 	return rel, nil
 }
@@ -368,7 +397,10 @@ func (s *Store) Curate(ctx context.Context, content []byte, p Provenance) error 
 	if err := s.appendRecord(l, rec); err != nil {
 		return err
 	}
-	return s.rebuildCuratedView(l)
+	if err := s.rebuildCuratedView(l); err != nil {
+		return err
+	}
+	return s.indexRecords(ctx, []Record{rec})
 }
 
 // Flush records a host-generated summary of a turn or a compaction. It exists
@@ -425,6 +457,11 @@ func (s *Store) Erase(ctx context.Context) error {
 	}
 	if err := os.Remove(filepath.Join(s.root, CuratedFile)); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("memory: erase curated: %w", err)
+	}
+	if s.vecIndex != nil {
+		if err := s.vecIndex.Clear(ctx); err != nil {
+			return fmt.Errorf("memory: clear semantic index: %w", err)
+		}
 	}
 	return nil
 }

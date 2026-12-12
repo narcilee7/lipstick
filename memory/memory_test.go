@@ -15,6 +15,7 @@ import (
 
 	"github.com/lipstick-dev/lipstick/capability"
 	"github.com/lipstick-dev/lipstick/memory"
+	memvector "github.com/lipstick-dev/lipstick/memory/vector"
 )
 
 func openStore(t *testing.T, opts ...memory.Option) *memory.Store {
@@ -564,14 +565,16 @@ func TestCaptureRejectsOversizedFile(t *testing.T) {
 }
 
 type fakeDreamer struct {
-	req memory.DreamRequest
-	out []byte
-	err error
+	req     memory.DreamRequest
+	out     []byte
+	summary string
+	facts   []memory.Fact
+	err     error
 }
 
 func (f *fakeDreamer) Consolidate(_ context.Context, req memory.DreamRequest) (memory.Consolidation, error) {
 	f.req = req
-	return memory.Consolidation{Curated: f.out}, f.err
+	return memory.Consolidation{Curated: f.out, Summary: f.summary, Facts: f.facts}, f.err
 }
 
 func TestDreamPersistsProposal(t *testing.T) {
@@ -612,6 +615,190 @@ func TestDreamPersistsProposal(t *testing.T) {
 	}
 	if again.Changed || again.Reason == "" {
 		t.Fatalf("second dream = %+v, want unchanged with reason", again)
+	}
+}
+
+func TestDreamStructuredFactsAndPack(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	at := fixedTime()
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: at, Text: "raw log line one"}); err != nil {
+		t.Fatal(err)
+	}
+	d := &fakeDreamer{
+		summary: "User prefers tea.",
+		facts: []memory.Fact{
+			{Text: "User likes tea", Entities: []string{"user", "tea"}},
+			{Text: "User lives in Berlin", Entities: []string{"user", "location"}},
+		},
+	}
+	res, err := s.Dream(ctx, d, memory.DreamOptions{Now: at, Days: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || !res.Summary || res.Facts != 2 || res.Curated {
+		t.Fatalf("dream result = %+v", res)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[memory.RecordKind]int{}
+	for _, r := range history {
+		kinds[r.Kind]++
+	}
+	if kinds[memory.KindSummary] != 1 || kinds[memory.KindFact] != 2 {
+		t.Fatalf("record kinds = %+v", kinds)
+	}
+
+	inj, err := s.Injection(ctx, memory.InjectionOptions{Now: at, Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Summary", "User prefers tea", "Facts", "User likes tea", "Berlin"} {
+		if !strings.Contains(inj.Text, want) {
+			t.Fatalf("structured injection missing %q:\n%s", want, inj.Text)
+		}
+	}
+	if strings.Contains(inj.Text, "raw log line one") {
+		t.Fatalf("raw daily duplicated after summary:\n%s", inj.Text)
+	}
+
+	pack, err := s.BuildPack(ctx, memory.InjectionOptions{Now: at, Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := pack.Audit()
+	if audit.Included < 3 || audit.BySource[memory.SourceDreaming] < 3 {
+		t.Fatalf("pack audit = %+v", audit)
+	}
+	if audit.HasUntrusted {
+		t.Fatalf("trusted pack marked untrusted: %+v", audit)
+	}
+
+	hits, err := s.Search(ctx, "Berlin", memory.SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].Path != "memory/2026-12-12.md" {
+		t.Fatalf("fact search = %+v", hits)
+	}
+	if _, err := s.Forget(ctx, memory.Filter{Entity: "location"}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = s.Search(ctx, "Berlin", memory.SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("entity forget left fact searchable: %+v", hits)
+	}
+
+	again, err := s.Dream(ctx, d, memory.DreamOptions{Now: at, Days: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Changed || again.Reason == "" {
+		t.Fatalf("second structured dream = %+v", again)
+	}
+}
+
+func TestSemanticSearchAndReindex(t *testing.T) {
+	ctx := context.Background()
+	embedder := memvector.NewHashEmbedder(128)
+	index := memvector.NewFlatIndex(128)
+	s := openStore(t, memory.WithSemanticIndex(embedder, index))
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "likes green tea"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "plays piano"}); err != nil {
+		t.Fatal(err)
+	}
+	if index.Len() != 2 {
+		t.Fatalf("index len = %d, want 2", index.Len())
+	}
+	hits, err := s.Search(ctx, "green tea", memory.SearchOptions{Semantic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || !strings.Contains(hits[0].Text, "green tea") {
+		t.Fatalf("semantic hits = %+v", hits)
+	}
+	history, err := s.History(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var teaID string
+	for _, r := range history {
+		if strings.Contains(r.Text, "green tea") {
+			teaID = r.ID
+		}
+	}
+	if _, err := s.Forget(ctx, memory.Filter{IDs: []string{teaID}}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = s.Search(ctx, "green tea", memory.SearchOptions{Semantic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("forgotten vector still searchable: %+v", hits)
+	}
+	if err := s.ReindexSemantic(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if index.Len() != 1 {
+		t.Fatalf("reindex len = %d, want 1", index.Len())
+	}
+}
+
+func TestGraphLineageAndTimeline(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	at := fixedTime()
+	if _, err := s.AppendDaily(ctx, memory.Entry{At: at, Text: "raw note about tea"}); err != nil {
+		t.Fatal(err)
+	}
+	d := &fakeDreamer{
+		summary: "User likes tea.",
+		facts: []memory.Fact{
+			{Text: "User likes green tea", Entities: []string{"user", "tea"}},
+		},
+	}
+	if _, err := s.Dream(ctx, d, memory.DreamOptions{Now: at, Days: 1}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.Graph(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline := g.Timeline("tea", time.Time{})
+	if len(timeline) != 1 || timeline[0].Kind != memory.KindFact {
+		t.Fatalf("timeline = %+v", timeline)
+	}
+	fact := timeline[0]
+	lineage := g.Lineage(fact.ID)
+	var sawDaily, sawSummary bool
+	for _, r := range lineage {
+		switch r.Kind {
+		case memory.KindDaily:
+			sawDaily = true
+		case memory.KindSummary:
+			sawSummary = true
+		}
+	}
+	if !sawDaily || !sawSummary {
+		t.Fatalf("lineage = %+v, want daily+summary", lineage)
+	}
+	pathRecords := g.Path("memory/2026-12-12.md", time.Time{})
+	if len(pathRecords) < 3 {
+		t.Fatalf("path records = %+v, want daily+summary+fact", pathRecords)
+	}
+	if _, ok := g.Node(fact.ID); !ok {
+		t.Fatal("node lookup failed")
+	}
+	if len(g.Related(fact.ID)) == 0 {
+		t.Fatal("related lookup empty")
 	}
 }
 

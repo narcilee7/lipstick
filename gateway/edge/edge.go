@@ -82,7 +82,7 @@ func (f PairingNotifierFunc) PairingRequested(ctx context.Context, req PairingRe
 // Config configures a Guard.
 type Config struct {
 	// Registry resolves identity bindings and stores new ones.
-	Registry storage.RegistryStore
+	Registry storage.Store
 	// Auditor records edge decisions. Optional; nil disables audit.
 	Auditor Auditor
 	// Notifier hears about pairing requests. Optional.
@@ -144,9 +144,9 @@ func New(cfg Config) *Guard {
 // could not. Pairing is a side effect: the first contact from an unknown
 // identity creates a request exactly once, not once per message.
 func (g *Guard) Authenticate(ctx context.Context, channelName, userID string) (Principal, error) {
-	binding, err := g.cfg.Registry.LookupIdentity(ctx, channelName, userID)
+	binding, err := g.cfg.Registry.Identities().Lookup(ctx, channelName, userID)
 	if err == nil {
-		p, perr := g.cfg.Registry.GetPrincipal(ctx, binding.PrincipalID)
+		p, perr := g.cfg.Registry.Identities().GetPrincipal(ctx, binding.PrincipalID)
 		if perr != nil {
 			// A binding without a principal is corrupt state: deny rather
 			// than invent an identity.
@@ -223,7 +223,7 @@ func (g *Guard) ApprovePairing(ctx context.Context, code string) (storage.Identi
 		return storage.IdentityBinding{}, err
 	}
 	now := g.cfg.Now()
-	if err := g.cfg.Registry.UpsertPrincipal(ctx, storage.PrincipalRecord{
+	if err := g.cfg.Registry.Identities().UpsertPrincipal(ctx, storage.PrincipalRecord{
 		ID:          g.cfg.OwnerPrincipal,
 		DisplayName: g.cfg.OwnerPrincipal,
 		CreatedAt:   now,
@@ -237,7 +237,7 @@ func (g *Guard) ApprovePairing(ctx context.Context, code string) (storage.Identi
 		UserID:      p.req.UserID,
 		CreatedAt:   now,
 	}
-	if err := g.cfg.Registry.BindIdentity(ctx, binding); err != nil {
+	if err := g.cfg.Registry.Identities().Bind(ctx, binding); err != nil {
 		return storage.IdentityBinding{}, err
 	}
 	g.audit(ctx, KindPairing, g.cfg.OwnerPrincipal, p.req.Channel, "ok", "paired "+p.req.UserID)

@@ -74,32 +74,57 @@ type RouteRecord struct {
 	UpdatedAt       time.Time
 }
 
-// RegistryStore holds domain metadata. Methods are typed per domain object;
-// this port is extended alongside the agent/host packages, not genericized.
-// Lookups that miss return ErrNotFound.
-type RegistryStore interface {
-	UpsertSession(ctx context.Context, rec SessionRecord) error
-	GetSession(ctx context.Context, id string) (SessionRecord, error)
-	ListSessions(ctx context.Context, agentInstanceID string) ([]SessionRecord, error)
+// Repositories are the metadata ports. They are split per aggregate because a
+// single interface over every domain object turns every new entity into a
+// change across every backend (ADR-0007).
+//
+// Lookups that miss return ErrNotFound. Domain types carry no database tags:
+// persistence shapes live in the backend as DTOs and are mapped explicitly.
+type SessionRepo interface {
+	Upsert(ctx context.Context, rec SessionRecord) error
+	Get(ctx context.Context, id string) (SessionRecord, error)
+	ListByInstance(ctx context.Context, agentInstanceID string) ([]SessionRecord, error)
+}
 
+type IdentityRepo interface {
 	UpsertPrincipal(ctx context.Context, rec PrincipalRecord) error
 	GetPrincipal(ctx context.Context, id string) (PrincipalRecord, error)
 
-	// BindIdentity is idempotent per (channel, userID): re-binding to the
-	// same principal is a no-op, rebinding to another one replaces it.
-	BindIdentity(ctx context.Context, b IdentityBinding) error
-	LookupIdentity(ctx context.Context, channel, userID string) (IdentityBinding, error)
-	ListIdentities(ctx context.Context, principalID string) ([]IdentityBinding, error)
+	// Bind is idempotent per (channel, userID): re-binding to the same
+	// principal is a no-op, rebinding to another one moves the handle.
+	Bind(ctx context.Context, b IdentityBinding) error
+	Lookup(ctx context.Context, channel, userID string) (IdentityBinding, error)
+	ListByIdentity(ctx context.Context, principalID string) ([]IdentityBinding, error)
+}
 
-	// PutRoute upserts by SessionKey.
-	PutRoute(ctx context.Context, r RouteRecord) error
-	GetRoute(ctx context.Context, sessionKey string) (RouteRecord, error)
-	// FindRouteBySession is the outbound direction: given the session an
-	// event belongs to, which conversation do we answer in. Returns
-	// ErrNotFound when the session was created outside any channel
-	// (CLI/embedded runs).
-	FindRouteBySession(ctx context.Context, sessionID string) (RouteRecord, error)
-	ListRoutes(ctx context.Context, agentInstanceID string) ([]RouteRecord, error)
+type RouteRepo interface {
+	// Put upserts by SessionKey, preserving CreatedAt.
+	Put(ctx context.Context, r RouteRecord) error
+	Get(ctx context.Context, sessionKey string) (RouteRecord, error)
+	// BySession is the outbound direction: which conversation a session
+	// answers in. Returns ErrNotFound when the session was created outside
+	// any channel.
+	BySession(ctx context.Context, sessionID string) (RouteRecord, error)
+	ListByInstance(ctx context.Context, agentInstanceID string) ([]RouteRecord, error)
+}
+
+// Tx exposes the same repositories bound to one transaction. Every write inside
+// a Tx commits together or not at all.
+type Tx interface {
+	Sessions() SessionRepo
+	Identities() IdentityRepo
+	Routes() RouteRepo
+}
+
+// Store is a backend's entry point for metadata.
+//
+// WithTx exists because routing needs it: creating a session and its route in
+// two separate writes can leave a session that no conversation can reach.
+type Store interface {
+	Sessions() SessionRepo
+	Identities() IdentityRepo
+	Routes() RouteRepo
+	WithTx(ctx context.Context, fn func(Tx) error) error
 }
 
 // BlobStore is content-addressed object storage for snapshots, transcripts

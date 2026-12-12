@@ -81,7 +81,7 @@ type Config struct {
 	// serves; it is the first segment of every session key.
 	AgentInstanceID string
 	// Registry is the address book (routes, principals, bindings).
-	Registry storage.RegistryStore
+	Registry storage.Store
 	// Sink carries inbound turns to the host.
 	Sink Sink
 	// Approver receives approval decisions. Nil means decisions are not

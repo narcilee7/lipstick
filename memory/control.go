@@ -70,6 +70,7 @@ type Filter struct {
 	Source   string
 	Trust    Trust
 	Contains string // substring match against record text
+	Entity   string // records carrying this entity
 	Since    time.Time
 	Until    time.Time
 }
@@ -91,6 +92,9 @@ func (f Filter) matches(r Record) bool {
 		return false
 	}
 	if f.Contains != "" && !strings.Contains(r.Text, f.Contains) {
+		return false
+	}
+	if f.Entity != "" && !containsString(r.Entities, f.Entity) {
 		return false
 	}
 	if !f.Since.IsZero() && r.CreatedAt.Before(f.Since) {
@@ -121,6 +125,15 @@ func (f Filter) match(l *ledger) []string {
 		}
 	}
 	return ids
+}
+
+func containsString(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 func containsID(ids []string, id string) bool {
@@ -173,7 +186,7 @@ func (s *Store) Forget(ctx context.Context, f Filter) (int, error) {
 	if err := s.rebuildViews(l); err != nil {
 		return 0, err
 	}
-	return len(ids), nil
+	return len(ids), s.deleteIndexed(ctx, ids)
 }
 
 // Withhold hides matching records from injection, search and materialized
@@ -278,7 +291,7 @@ func (s *Store) Purge(ctx context.Context, f Filter) (int, error) {
 	if err := s.rebuildViews(l); err != nil {
 		return 0, err
 	}
-	return len(ids), nil
+	return len(ids), s.deleteIndexed(ctx, ids)
 }
 
 // RollbackCurated restores the content of an earlier curated record as a new
@@ -337,5 +350,8 @@ func (s *Store) RollbackCurated(ctx context.Context, id string) error {
 	if err := s.appendRecord(l, rec); err != nil {
 		return err
 	}
-	return s.rebuildCuratedView(l)
+	if err := s.rebuildCuratedView(l); err != nil {
+		return err
+	}
+	return s.indexRecords(ctx, []Record{rec})
 }
