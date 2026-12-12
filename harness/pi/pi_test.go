@@ -12,6 +12,25 @@ import (
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
+// awaitPlayback waits for the transcript writer to finish, but never for long:
+// if the runtime stops draining stdout, the writer blocks on the pipe forever
+// (a real child process would block on its write the same way), and an
+// unbounded wait would hang the whole test binary until the 10-minute timeout
+// instead of reporting which expectation broke.
+func awaitPlayback(t *testing.T, done func() error) {
+	t.Helper()
+	finished := make(chan error, 1)
+	go func() { finished <- done() }()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Errorf("transcript playback: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Errorf("transcript playback blocked: the driver stopped draining stdout")
+	}
+}
+
 // TestPromptRun drives the wire level with an io.Pipe + transcript playback,
 // so no real pi binary is needed.
 func TestPromptRun(t *testing.T) {
@@ -27,7 +46,7 @@ func TestPromptRun(t *testing.T) {
 	cmds := transcript.NewRecorder(io.Discard)
 	rt := newRuntime()
 	rt.attach(cmds, stdout)
-	defer func() { _ = playbackDone() }()
+	defer awaitPlayback(t, playbackDone)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -76,7 +95,7 @@ func TestDispositionHandled(t *testing.T) {
 	}
 	player := transcript.NewPlayer(stdoutScript)
 	stdout, playbackDone := player.Reader()
-	defer func() { _ = playbackDone() }()
+	defer awaitPlayback(t, playbackDone)
 
 	rt := newRuntime()
 	rt.attach(transcript.NewRecorder(io.Discard), stdout)
