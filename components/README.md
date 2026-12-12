@@ -1,6 +1,6 @@
 # components
 
-lipstick 的终端表达层：可复用的 TUI 组件，以及把它们装配成 `lipstick run` 的 shell。
+lipstick 的终端表达层：可复用的 TUI 组件，以及把它们装配成 `lipstick tui` 的 shell。
 
 归属与取舍见 [ADR-0008](../documents/decisions/0008-tui-components.md)（独立于 `apps/cli`、
 组合 Charm 栈而不自造终端轮子）。这一层只做投影与交互，不含 agent 逻辑、不碰 I/O、
@@ -21,6 +21,10 @@ lipstick 的终端表达层：可复用的 TUI 组件，以及把它们装配成
 
 边界规则：`apps/*` 可以 import `components/*`；`components/*` 只能 import 根目录契约包
 （目前只有 `protocol`）与 Charm 栈；根目录任何包不得 import `components`。
+
+接入方式见 [ADR-0016](../documents/decisions/0016-tui-surface.md)：`lipstick tui` 用
+`internal/pipeline` 打开会话，把 `pipeline.Session` 适配成 `tui.Controller`
+（Submit / Interrupt / Resolve），事件流直接来自同一条 `protocol.Event` 通道。
 
 ## 事件投影
 

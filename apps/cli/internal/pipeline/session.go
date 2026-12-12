@@ -34,6 +34,7 @@ type Session struct {
 	Events        <-chan protocol.Event
 
 	host      *host.Host
+	sess      *host.Session
 	workspace string
 	mem       *memory.Store
 
@@ -159,11 +160,15 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	events := h.Subscribe()
 	closers = append(closers, func() error { h.Unsubscribe(events); return nil })
 
-	if serr := s.Submit(protocol.Input{Messages: []protocol.Message{{
-		Role:    "user",
-		Content: []protocol.Block{{Type: protocol.BlockText, Text: opts.Prompt}},
-	}}}); serr != nil {
-		return nil, serr
+	// An empty prompt opens an interactive session (TUI): the surface submits
+	// turns itself. A batch run keeps its first turn here.
+	if opts.Prompt != "" {
+		if serr := s.Submit(protocol.Input{Messages: []protocol.Message{{
+			Role:    "user",
+			Content: []protocol.Block{{Type: protocol.BlockText, Text: opts.Prompt}},
+		}}}); serr != nil {
+			return nil, serr
+		}
 	}
 
 	return &Session{
@@ -174,6 +179,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		SandboxNotice: notice,
 		Events:        events,
 		host:          h,
+		sess:          s,
 		workspace:     p.Workspace,
 		mem:           memStore,
 		closers:       closers,
@@ -189,6 +195,13 @@ func StartNew(ctx context.Context, opts Options) (*Session, error) {
 	}
 	return Start(ctx, p, opts)
 }
+
+// Submit sends one user turn to the session. Interactive surfaces call this
+// for every message; a batch run called it once at Start.
+func (s *Session) Submit(_ context.Context, in protocol.Input) error { return s.sess.Submit(in) }
+
+// Interrupt stops the active turn and drops queued ones.
+func (s *Session) Interrupt(ctx context.Context) error { return s.sess.Interrupt(ctx) }
 
 // Resolve answers one pending approval on this run's session.
 func (s *Session) Resolve(ctx context.Context, approvalID string, decision protocol.ApprovalDecision, reason string) error {

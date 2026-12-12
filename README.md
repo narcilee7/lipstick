@@ -44,6 +44,7 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
 - **Tool Plane**（[ADR-0012](documents/decisions/0012-tool-plane.md)）：`lipstick run` 为每次运行打开环境会话、把原生工具绑定进目录、在 Unix socket 上起 MCP ingress，并通过 `Profile.MCPFile` 写进引擎配置；harness 侧用 `lipstick mcp --stdio --upstream <socket>` 桥接。无工作区级 MCP 配置的引擎在 loss report 中标记 `lossy`，不伪造配置。
 - **Environment 与 Sandbox**（[ADR-0009](documents/decisions/0009-environment-and-sandbox.md)）：`environment`（会话级能力源 + Placement + 文件/命令/工具桥接，含 `filesystem` / `ssh` / `browser` / `fake` 驱动）、`sandbox`（会话级策略 + 修正案 + Codex/Claude 配置翻译 + `host` Seatbelt/bwrap 进程包装），全部跑共享 conformance。多 OS 支持矩阵与未实现待办（Windows 原生沙箱、域名 egress 代理、容器/云沙箱等）见 ADR-0009 末尾清单。
 - **TUI 组件层**：`components/`（[README](components/README.md)）——事件→时间线投影、审批面板、输入、状态栏与根模型，组合 Bubble Tea v2 / Bubbles / Lipgloss / Glamour，无 TTY 可测（[ADR-0008](documents/decisions/0008-tui-components.md)）。
+- **TUI 接入**（[ADR-0016](documents/decisions/0016-tui-surface.md)）：`lipstick tui` 与 `run` 共用 `internal/pipeline`；`pipeline.Session` 结构上满足 `tui.Controller`（Submit/Interrupt/Resolve），事件流是同一条 `protocol.Event`，命令层只做 alt-screen 与提示输出。
 - **Context Assembly**（[ADR-0011](documents/decisions/0011-turn-context-assembly.md)）：`assembly`（每轮世界状态：Fragment/优先级/字节预算/确定性排序/截断与丢弃可审计，provider 失败降级不失败 turn）；`memory.Provider` + `memory.Recorder` 把检索与 turn 落库接成闭环；`protocol.Input.Context` + `harness.PromptText` 让上下文经各引擎原生 prompt 通道进入；`context` durable 事件记录本轮装配了什么、丢了什么。
 - **存储**：`storage`（按聚合拆分的端口 + 显式事务）、`storage/mem`、`storage/sqlite`（GORM 管元数据、事件日志显式 SQL、goose 迁移，纯 Go 无 cgo），全部跑同一套 conformance。
 

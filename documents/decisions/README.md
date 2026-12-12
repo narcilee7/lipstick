@@ -20,3 +20,4 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0013](./0013-sandbox-enforcement.md) | 沙箱接进 run：definition 策略 + 进程包装强制，拒绝未强制运行，粒度是 runtime | accepted |
 | [0014](./0014-capability-honesty.md) | 能力声明只写已接线、版本只报在跑的：移除假声明 + `--version`/握手探测 | accepted |
 | [0015](./0015-cli-layering.md) | CLI 分层：命令 / pipeline 组合 / 终端呈现 / 状态路径四层，依赖单向 | accepted |
+| [0016](./0016-tui-surface.md) | TUI 接入：`lipstick tui` 复用 pipeline，Session 即 Controller，屏幕模式属命令层 | accepted |
