@@ -118,9 +118,14 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Recorder:  memory.NewRecorder(memStore),
 	}
 
-	var db *sqlite.DB
-	if !opts.NoPersist {
-		db, err = sqlite.Open(state.DBPath(p.StateDir))
+	switch {
+	case opts.Registry != nil && opts.EventLog != nil:
+		// Injected by a long-lived surface: one database shared by every
+		// session, closed by the owner, not by a session.
+		cfg.Store = opts.Registry
+		cfg.EventLog = opts.EventLog
+	case !opts.NoPersist:
+		db, err := sqlite.Open(state.DBPath(p.StateDir))
 		if err != nil {
 			return nil, err
 		}

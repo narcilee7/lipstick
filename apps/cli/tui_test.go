@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/pipeline"
+	"github.com/lipstick-dev/lipstick/channel"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
@@ -90,4 +91,46 @@ func TestTUICommandRegistered(t *testing.T) {
 	if !found {
 		t.Fatal("tui command is not registered")
 	}
+}
+
+func TestParseOwner(t *testing.T) {
+	good := map[string]channel.Identity{
+		"telegram:12345":        {Channel: "telegram", User: "12345"},
+		"feishu:ou_abc":         {Channel: "feishu", User: "ou_abc"},
+		"terminal:local-user":   {Channel: "terminal", User: "local-user"},
+		"telegram:42:withcolon": {Channel: "telegram", User: "42:withcolon"},
+	}
+	for in, want := range good {
+		got, err := parseOwner(in)
+		if err != nil {
+			t.Errorf("parseOwner(%q): %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("parseOwner(%q) = %+v, want %+v", in, got, want)
+		}
+	}
+	if got, err := parseOwner("  "); err != nil || got != (channel.Identity{}) {
+		t.Errorf("empty owner = %+v, %v", got, err)
+	}
+	for _, bad := range []string{"telegram", "telegram:", ":42", "slack:42"} {
+		if _, err := parseOwner(bad); err == nil {
+			t.Errorf("parseOwner(%q) accepted", bad)
+		}
+	}
+}
+
+func TestServeCommandRegistered(t *testing.T) {
+	root := newRootCmd()
+	for _, c := range root.Commands() {
+		if c.Name() == "serve" {
+			for _, flag := range []string{"agent", "telegram-token", "feishu-app-id", "owner", "approval-timeout"} {
+				if c.Flags().Lookup(flag) == nil {
+					t.Fatalf("serve has no --%s flag", flag)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("serve command is not registered")
 }

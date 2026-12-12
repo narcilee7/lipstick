@@ -26,6 +26,7 @@ import (
 	"github.com/lipstick-dev/lipstick/apps/cli/internal/state"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
+	"github.com/lipstick-dev/lipstick/storage"
 )
 
 // Options describes one run. It mirrors the command's flags but carries no
@@ -41,6 +42,13 @@ type Options struct {
 	NoPersist bool
 	// Version is the lipstick build version, announced by the tool ingress.
 	Version string
+
+	// Registry and EventLog let a long-lived surface (serve) own one database
+	// and share it across sessions. When both are set the pipeline does not
+	// open SQLite and does not close these; the caller owns their lifetime.
+	// NoPersist is ignored when they are provided.
+	Registry storage.Store
+	EventLog storage.EventLog
 }
 
 // Projection is the answer to "what would this run do", with no side effects.

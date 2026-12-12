@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -591,6 +592,18 @@ func notificationFor(ev protocol.Event) (func(channel.Capabilities) channel.Outb
 		return func(channel.Capabilities) channel.Outbound {
 			return textOutboundFor(resolutionText(p.ApprovalID, p.Decision, p.Reason))
 		}, true
+	case protocol.EventAgentMessage:
+		// The answer itself, not just "a turn happened". A daemon whose user
+		// is on a phone must receive what the agent said; the durable event is
+		// already the exact text the terminal/transcript shows.
+		//
+		// PayloadAs, not a type assertion: replay decodes pointers and the host
+		// publishes `*AgentMessagePayload`, so both shapes must resolve.
+		p, isPayload := protocol.PayloadAs[protocol.AgentMessagePayload](ev)
+		if !isPayload || strings.TrimSpace(p.Text) == "" {
+			return nil, false
+		}
+		return func(channel.Capabilities) channel.Outbound { return textOutboundFor(p.Text) }, true
 	case protocol.EventTurnCompleted:
 		return func(channel.Capabilities) channel.Outbound { return textOutboundFor("Turn complete.") }, true
 	case protocol.EventError:
