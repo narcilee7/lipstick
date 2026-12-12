@@ -49,12 +49,17 @@ func (r runner) describe(proj compose.Projection) error {
 }
 
 // pump renders the session's event stream until the turn completes.
+// errInterrupted is reported when a signal stopped the turn. It is an error
+// and not a quiet exit because the turn did not finish: a script that treats
+// "killed" as success will do the wrong thing next.
+var errInterrupted = errors.New("interrupted")
+
 func (r runner) pump(ctx context.Context, sess *compose.Session) error {
 	reader := bufio.NewReader(r.In)
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return r.stop(ctx, sess, reader)
 		case ev, ok := <-sess.Events:
 			if !ok {
 				return nil
@@ -62,6 +67,39 @@ func (r runner) pump(ctx context.Context, sess *compose.Session) error {
 			if stop, err := r.handleEvent(ctx, sess, reader, ev); stop {
 				return err
 			}
+		}
+	}
+}
+
+// stop is what Ctrl-C does now.
+//
+// Before this existed, cancelling the context returned immediately: the process
+// exited, the engine was never told, the deferred Close never ran (so the turn
+// was not captured into memory), and the session log ended wherever it happened
+// to be — with no way to tell a killed turn from a running one.
+func (r runner) stop(ctx context.Context, sess *compose.Session, reader *bufio.Reader) error {
+	// Frames already in flight may include the end of the turn: a signal that
+	// arrives while turn_completed is queued is a finished run, not a killed
+	// one, and reporting failure would be a lie.
+	for {
+		select {
+		case ev, ok := <-sess.Events:
+			if !ok {
+				return nil
+			}
+			if done, err := r.handleEvent(ctx, sess, reader, ev); done {
+				return err
+			}
+		default:
+			reason := "interrupted"
+			if r.interrupted != nil {
+				reason = r.interrupted()
+			}
+			if err := sess.Abort(context.Background(), reason); err != nil {
+				fmt.Fprintf(r.Err, "stop: %v\n", err)
+			}
+			fmt.Fprintln(r.Err, "\n"+reason+"; the turn was stopped and the session recorded it.")
+			return errInterrupted
 		}
 	}
 }

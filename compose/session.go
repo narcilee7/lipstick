@@ -107,7 +107,10 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	// One broker is shared by the driver's decision path and by every surface
 	// that answers through Session.Resolve.
 	broker := host.NewBroker()
-	provider, err := newProvider(p.Harness, opts.Binary, approvalEngine(p.Def, broker))
+	provider := opts.Provider
+	if provider == nil {
+		provider, err = newProvider(p.Harness, opts.Binary, approvalEngine(p.Def, broker))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -339,4 +342,34 @@ func (s *Session) Close(ctx context.Context) error {
 		s.closeErr = errors.Join(errs...)
 	})
 	return s.closeErr
+}
+
+// Abort stops the active turn the way a signal does.
+//
+// The interrupt alone is not enough: a stopped run that leaves no record looks
+// identical in the event log to a run that is still going (found by pressing
+// Ctrl-C during `lipstick run` — the log ended at a tool_call, with no
+// turn_completed, no session_state, nothing). So the reason is recorded
+// durably, before the engine's own final frames arrive, and reads as
+// "abort requested; here is how the engine ended it".
+//
+// Close still runs afterwards and captures memory as usual: aborting must not
+// also mean losing the turn.
+func (s *Session) Abort(ctx context.Context, reason string) error {
+	if s == nil || s.sess == nil {
+		return nil
+	}
+	busy := s.sess.Busy()
+	err := s.sess.Interrupt(ctx)
+	if busy && s.host != nil {
+		s.host.Record(protocol.Event{
+			SessionID: s.ID,
+			Type:      protocol.EventSessionState,
+			Payload: protocol.SessionStatePayload{
+				Kind:   protocol.SessionAborted,
+				Detail: reason,
+			},
+		})
+	}
+	return err
 }

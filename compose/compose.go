@@ -29,6 +29,7 @@ import (
 	"github.com/lipstick-dev/lipstick/agentfile"
 	"github.com/lipstick-dev/lipstick/credential"
 	mcpingress "github.com/lipstick-dev/lipstick/gateway/mcp"
+	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
@@ -73,6 +74,12 @@ type Options struct {
 	// Credentials overrides the local file store (embedders, tests). Nil uses
 	// <state>/credentials.json.
 	Credentials credential.Store
+
+	// Provider overrides the driver the harness name would select. It exists
+	// for embedders that bring their own driver and for tests that need a
+	// scripted engine: the projection still reports the definition's harness,
+	// so nothing downstream starts guessing about capabilities.
+	Provider harness.Provider
 }
 
 // Projection is the answer to "what would this run do", with no side effects.

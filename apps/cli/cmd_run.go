@@ -9,7 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -38,6 +42,10 @@ type runner struct {
 	Out io.Writer
 	Err io.Writer
 	In  io.Reader
+	// interrupted explains a cancelled context in the durable record. Nil means
+	// "the caller stopped us", which is the truth for anything that is not a
+	// signal (a test, a parent context expiring).
+	interrupted func() string
 }
 
 func (in runInput) options() compose.Options {
@@ -121,8 +129,28 @@ func newRunCmd() *cobra.Command {
 			if in.Prompt == "" {
 				return errors.New("prompt is required (as argument or stdin)")
 			}
-			r := runner{Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr(), In: cmd.InOrStdin()}
-			sessionID, err := r.run(cmd.Context(), in)
+			// A turn is stopped by a signal far more often than it is stopped
+			// by anything else. Without this the process dies mid-run: no
+			// interrupt reaches the engine, the deferred Close never runs (so
+			// the turn is not captured into memory), and the session log has no
+			// terminal event at all.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			why := &signalReason{}
+			go why.watch(ctx)
+
+			r := runner{
+				Out: cmd.OutOrStdout(),
+				Err: cmd.ErrOrStderr(),
+				In:  cmd.InOrStdin(),
+				interrupted: func() string {
+					if s := why.get(); s != "" {
+						return "interrupted (" + s + ")"
+					}
+					return "interrupted"
+				},
+			}
+			sessionID, err := r.run(ctx, in)
 			if err != nil {
 				return err
 			}
@@ -141,4 +169,30 @@ func newRunCmd() *cobra.Command {
 		"external ACP agent command this agent may delegate subtasks to (repeatable)")
 	_ = cmd.MarkFlagRequired("agent")
 	return cmd
+}
+
+// signalReason remembers which signal stopped the run, so the durable record
+// says SIGINT rather than a vague "interrupted".
+type signalReason struct {
+	mu   sync.Mutex
+	what string
+}
+
+func (w *signalReason) watch(ctx context.Context) {
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigc)
+	select {
+	case sig := <-sigc:
+		w.mu.Lock()
+		w.what = sig.String()
+		w.mu.Unlock()
+	case <-ctx.Done():
+	}
+}
+
+func (w *signalReason) get() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.what
 }
