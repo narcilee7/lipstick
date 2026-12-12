@@ -11,6 +11,14 @@ package agent
 
 import "fmt"
 
+// Harness placement requests (ADR-0031). They describe where the *harness*
+// should run relative to this environment, not where the tool bridge runs.
+const (
+	PlacementLocal     = "local"
+	PlacementContainer = "container"
+	PlacementSSH       = "ssh"
+)
+
 // Environment kinds.
 const (
 	EnvBrowser  = "browser"
@@ -26,6 +34,13 @@ type Environment struct {
 	// Name is the instance name and tool prefix; must be unique per agent and
 	// must not contain "__" (the MCP tool separator).
 	Name string `yaml:"name,omitempty" json:"name,omitempty"`
+
+	// Placement, when set, asks the session's harness to run with the world:
+	// local (default), container (image must contain the harness), or ssh
+	// (not implemented — refused rather than silently run remotely).
+	Placement string `yaml:"placement,omitempty" json:"placement,omitempty"`
+	// Image is the container image for PlacementContainer.
+	Image string `yaml:"image,omitempty" json:"image,omitempty"`
 
 	Browser  *BrowserEnvironment  `yaml:"browser,omitempty" json:"browser,omitempty"`
 	SSH      *SSHEnvironment      `yaml:"ssh,omitempty" json:"ssh,omitempty"`
@@ -88,6 +103,11 @@ type ComputerEnvironment struct {
 
 // ValidateEnvironment checks one declaration. It does not construct drivers.
 func (e Environment) Validate() error {
+	switch e.Placement {
+	case "", PlacementLocal, PlacementContainer, PlacementSSH:
+	default:
+		return fmt.Errorf("environment %q: unknown placement %q (want local, container or ssh)", e.Name, e.Placement)
+	}
 	switch e.Kind {
 	case EnvBrowser:
 		if e.Browser == nil {

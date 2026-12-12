@@ -91,10 +91,10 @@ func newSecretsCmd() *cobra.Command {
 	return cmd
 }
 
-func openCredentialStore(stateDir string) (*credential.FileStore, error) {
+func openCredentialStore(stateDir string) (credential.Store, error) {
 	dir, err := state.Dir(stateDir)
 	if err != nil {
 		return nil, err
 	}
-	return credential.OpenFile(state.CredentialsPath(dir))
+	return credential.Open(dir)
 }

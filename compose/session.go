@@ -76,6 +76,11 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	if err != nil {
 		return nil, err
 	}
+	setup, err = applyPlacement(ctx, setup, p.Def, p.Workspace)
+	if err != nil {
+		setup.Close()
+		return nil, err
+	}
 	var closers []func() error
 	defer func() {
 		if err == nil {
@@ -108,7 +113,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	// the digest therefore does not change when a token rotates.
 	secrets := opts.Credentials
 	if secrets == nil {
-		secrets, err = credential.OpenFile(state.CredentialsPath(p.StateDir))
+		secrets, err = credential.Open(p.StateDir)
 		if err != nil {
 			return nil, err
 		}

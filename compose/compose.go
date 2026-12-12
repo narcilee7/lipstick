@@ -191,6 +191,11 @@ func Project(ctx context.Context, opts Options) (Projection, error) {
 	if err != nil {
 		return Projection{}, err
 	}
+	setup, err = applyPlacement(ctx, setup, p.Def, p.Workspace)
+	if err != nil {
+		setup.Close()
+		return Projection{}, err
+	}
 	defer setup.Close()
 	proj.SandboxNotice = setup.notice
 	return proj, nil

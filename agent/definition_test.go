@@ -296,3 +296,18 @@ func TestSecretReferencesArePartOfIdentityNotValues(t *testing.T) {
 		t.Fatal("digest ignored which secret is referenced")
 	}
 }
+
+func TestEnvironmentPlacementIsValidated(t *testing.T) {
+	bad := writeDef(t, "name: a\nharness: pi\nenvironments:\n  - {kind: browser, name: web, placement: toaster}\n")
+	if _, err := agent.Load(bad); err == nil {
+		t.Fatal("unknown placement accepted")
+	}
+	ok := writeDef(t, "name: a\nharness: pi\nenvironments:\n  - {kind: browser, name: web, placement: container, image: agent:1, browser: {}}\n")
+	def, err := agent.Load(ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Environments[0].Placement != agent.PlacementContainer || def.Environments[0].Image != "agent:1" {
+		t.Fatalf("environment = %+v", def.Environments[0])
+	}
+}

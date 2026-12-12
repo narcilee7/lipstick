@@ -29,7 +29,10 @@ type sandboxSetup struct {
 	wrap   harness.ProcessWrapper
 	engine map[string]any // harness-native policy (Codex sandboxPolicy)
 	notice string
-	close  func()
+	// kind is "host", "container", "harness" or "" (none). Placement has to
+	// know which one it is looking at.
+	kind  string
+	close func()
 }
 
 func (s sandboxSetup) Close() {
@@ -68,6 +71,7 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 		return sandboxSetup{
 			wrap:   processWrapper(ctx, backend, policy, workspace),
 			notice: notice,
+			kind:   "host",
 			close:  func() { _ = backend.Close(context.Background()) },
 		}, nil
 
@@ -95,6 +99,7 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 		return sandboxSetup{
 			wrap:   wrap,
 			notice: notice,
+			kind:   "container",
 			close:  func() { _ = backend.Close(context.Background()) },
 		}, nil
 
@@ -110,7 +115,7 @@ func resolveSandbox(ctx context.Context, def agent.Definition, workspace, harnes
 		}
 		notice := fmt.Sprintf("sandbox: %s filesystem, %s network, enforced by codex sandboxPolicy",
 			policy.Filesystem, policy.Network)
-		return sandboxSetup{engine: cfg, notice: notice, close: func() {}}, nil
+		return sandboxSetup{engine: cfg, notice: notice, kind: "harness", close: func() {}}, nil
 
 	default:
 		return noop, fmt.Errorf("sandbox: enforcement %q is not available in this build", policy.Enforcement)

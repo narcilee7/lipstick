@@ -35,3 +35,6 @@ lipstick 的架构决策记录。新决策按递增编号加入，状态为 `acc
 | [0028](./0028-lazy-environments.md) | 环境按需启动：Open 不占重资源，首次工具调用才启动 Chrome/拨号 | accepted |
 | [0029](./0029-harness-conformance.md) | Harness 共享 conformance：能力-实现校验、run 流形状、provider 生命周期 | accepted |
 | [0030](./0030-credentials-and-apiversion.md) | 凭证引用 `${secret:name}` + `apiVersion`：secret 不进 digest，轮换不改身份 | accepted |
+| [0031](./0031-harness-placement.md) | Placement 驱动 harness 位置：容器复用沙箱后端，SSH 明确拒绝，冲突报错 | accepted |
+| [0032](./0032-keyring-backend.md) | 凭证后端：OS keyring 与文件后端同端口，`LIPSTICK_CREDENTIAL_BACKEND` 选择 | accepted |
+| [0033](./0033-transcript-matrix.md) | Transcript 矩阵：脚本化引擎跑真实 driver，断言版本与解码路径 | accepted |
