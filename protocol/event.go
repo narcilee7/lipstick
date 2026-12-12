@@ -18,6 +18,13 @@ const (
 	// EventAudit records gateway traffic and edge decisions. It is durable:
 	// "all inbound and outbound I/O is recorded in the event log".
 	EventAudit EventType = "audit"
+	// EventAgentMessage is the turn's final assistant text, durable.
+	//
+	// Streaming deltas are ephemeral by design (droppable, never persisted), so
+	// without this event a replayed session would show that a turn happened
+	// but not what was said. The host assembles the deltas and emits one
+	// message when the turn ends.
+	EventAgentMessage EventType = "agent_message"
 
 	EventTextDelta    EventType = "text_delta"
 	EventThoughtDelta EventType = "thought_delta"
@@ -141,6 +148,11 @@ type SessionStatePayload struct {
 
 type TextDeltaPayload struct {
 	Delta string `json:"delta"`
+}
+
+// AgentMessagePayload is the assembled assistant text of one turn.
+type AgentMessagePayload struct {
+	Text string `json:"text"`
 }
 
 // AuditPayload is one gateway audit record: channel traffic, edge decisions.

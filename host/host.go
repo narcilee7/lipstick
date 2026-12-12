@@ -196,7 +196,9 @@ func (h *Host) OpenSession(ctx context.Context, opts SessionOptions) (*Session, 
 	}
 	h.mu.Unlock()
 
-	bound, err := rt.NewSession(ctx, harness.SessionSpec{ID: opts.ID, Name: opts.Name})
+	spec := opts.Spec
+	spec.ID, spec.Name = opts.ID, opts.Name
+	bound, err := rt.NewSession(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("host: open session: %w", err)
 	}
@@ -240,6 +242,13 @@ type SessionOptions struct {
 	// lipstick never proxies model traffic).
 	Provider string
 	Model    string
+
+	// Spec carries the world the session runs in (workspace, env, engine
+	// args, system prompt, resource digest), produced by the resource
+	// binder. ID and Name in Spec are ignored in favor of the fields above.
+	Spec harness.SessionSpec
+	// DefinitionDigest records which definition produced this session.
+	DefinitionDigest string
 }
 
 // Session returns an open session.

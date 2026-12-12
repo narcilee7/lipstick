@@ -1,0 +1,128 @@
+package agent_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lipstick-dev/lipstick/agent"
+)
+
+func writeDef(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestLoadYAML(t *testing.T) {
+	dir := writeDef(t, `
+name: reviewer
+harness: claude
+model: anthropic/claude-sonnet-4
+workspace: spaces/reviewer
+approvals: ask
+env:
+  GIT_AUTHOR_NAME: lipstick
+`)
+	def, err := agent.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Name != "reviewer" || def.Harness != "claude" {
+		t.Fatalf("definition = %+v", def)
+	}
+	if def.Model != "anthropic/claude-sonnet-4" || def.Workspace != "spaces/reviewer" {
+		t.Fatalf("definition = %+v", def)
+	}
+	if def.Env["GIT_AUTHOR_NAME"] != "lipstick" {
+		t.Fatalf("env = %v", def.Env)
+	}
+	if def.Digest() == "" {
+		t.Fatal("no digest")
+	}
+}
+
+// A typo in a field name must fail: silently ignoring it gives the agent a
+// configuration the author never wrote.
+func TestUnknownFieldIsRejected(t *testing.T) {
+	dir := writeDef(t, "name: x\nharness: pi\nnot_a_field: typo\n")
+	if _, err := agent.Load(dir); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+}
+
+func TestValidation(t *testing.T) {
+	cases := map[string]string{
+		"missing name":    "harness: pi\n",
+		"missing harness": "name: x\n",
+		"bad approvals":   "name: x\nharness: pi\napprovals: maybe\n",
+		"bad env name":    "name: x\nharness: pi\nenv:\n  \"A=B\": v\n",
+		"good":            "name: x\nharness: pi\n",
+	}
+	for name, content := range cases {
+		dir := writeDef(t, content)
+		_, err := agent.Load(dir)
+		wantErr := name != "good"
+		if wantErr && err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		if !wantErr && err != nil {
+			t.Fatalf("%s: rejected: %v", name, err)
+		}
+	}
+}
+
+func TestDefaultsApprovalsToAsk(t *testing.T) {
+	def, err := agent.Load(writeDef(t, "name: x\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.ApprovalsMode() != agent.ApprovalsAsk {
+		t.Fatalf("approvals = %q, want ask", def.ApprovalsMode())
+	}
+}
+
+// The digest identifies a configuration snapshot: an edited definition must not
+// look like the same agent that ran last month.
+func TestDigestTracksConfiguration(t *testing.T) {
+	a, err := agent.Load(writeDef(t, "name: x\nharness: pi\nmodel: a\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := agent.Load(writeDef(t, "name: x\nharness: pi\nmodel: b\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Digest() == b.Digest() {
+		t.Fatal("digest ignored the model change")
+	}
+	c, err := agent.Load(writeDef(t, "name: x\nharness: pi\nmodel: a\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Digest() != c.Digest() {
+		t.Fatal("digest is not stable for identical configuration")
+	}
+}
+
+func TestExplicitFilePath(t *testing.T) {
+	dir := writeDef(t, "name: x\nharness: pi\n")
+	def, err := agent.Load(filepath.Join(dir, "agent.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Dir != dir {
+		t.Fatalf("Dir = %q, want %q", def.Dir, dir)
+	}
+}
+
+func TestMissingDefinition(t *testing.T) {
+	_, err := agent.Load(t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "no definition file") {
+		t.Fatalf("err = %v", err)
+	}
+}

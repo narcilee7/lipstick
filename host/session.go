@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/lipstick-dev/lipstick/harness"
@@ -99,12 +100,34 @@ func (s *Session) launch(in protocol.Input) {
 func (s *Session) pump(h harness.RunHandle, runID string) {
 	defer s.host.wg.Done()
 
+	var said strings.Builder
 	for ev := range h.Events() {
 		if ev.SessionID == "" {
 			ev.SessionID = s.id
 		}
 		if ev.RunID == "" {
 			ev.RunID = runID
+		}
+		// Streaming deltas are ephemeral: they reach live subscribers and are
+		// then dropped. The turn's answer is assembled here and published as
+		// one durable message, which is what makes a session replayable at
+		// all ("what did it say", not just "a turn happened").
+		if ev.Type == protocol.EventTextDelta {
+			if p, ok := ev.Payload.(protocol.TextDeltaPayload); ok {
+				said.WriteString(p.Delta)
+			}
+		}
+		if ev.Type == protocol.EventTurnCompleted && said.Len() > 0 {
+			s.host.publish(protocol.Event{
+				SessionID: s.id,
+				RunID:     runID,
+				Type:      protocol.EventAgentMessage,
+				// Pointer payload: events read back from storage are
+				// decoded into pointers, so live and replayed events must
+				// have the same dynamic type or subscribers miss one of them.
+				Payload: &protocol.AgentMessagePayload{Text: said.String()},
+			})
+			said.Reset()
 		}
 		s.host.publish(ev)
 	}

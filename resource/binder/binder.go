@@ -82,6 +82,15 @@ func Profiles() map[string]Profile {
 			SkillDir:    "skills",
 			ContextFile: "AGENTS.md",
 		},
+		// The scripted driver used by tests and conformance. It reads the
+		// workspace like Pi does, so the projection under test is a real one
+		// rather than a no-op.
+		"fake": {
+			Harness:     "fake",
+			Skills:      SkillsWorkspaceDir,
+			SkillDir:    "skills",
+			ContextFile: "AGENTS.md",
+		},
 		"codex": {
 			Harness:     "codex",
 			Skills:      SkillsInlineText,

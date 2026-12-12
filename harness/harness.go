@@ -37,9 +37,33 @@ type RuntimeSpec struct {
 	Config  map[string]any // driver-specific
 }
 
+// SessionSpec is what the host asks a driver to open.
+//
+// The fields beyond ID/Name carry the world the agent should run in, which is
+// what makes "the same definition on another engine" possible: the binder
+// decides the workspace layout, the driver applies it in its own way. Drivers
+// that cannot honor a field leave it unused rather than failing — the binder's
+// loss report already told the user what the engine supports.
 type SessionSpec struct {
 	ID   string // lipstick session identity
 	Name string
+
+	// WorkDir is the agent's world for this session. Empty means the
+	// driver's own default.
+	WorkDir string
+	// Env is extra environment for the harness process or session.
+	Env map[string]string
+	// Args are engine-specific command-line arguments produced by the
+	// resource binder (for example --append-system-prompt). Drivers append
+	// them to their own base arguments.
+	Args []string
+	// SystemPrompt is persona/instructions routed through the engine's
+	// system-prompt mechanism when it has one.
+	SystemPrompt string
+	// ResourcesDigest identifies the exact resource snapshot this session is
+	// bound to, so a session remains explainable after the definition
+	// changes.
+	ResourcesDigest string
 }
 
 // SessionRef is an opaque, driver-encoded resumable reference
