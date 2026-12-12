@@ -22,6 +22,7 @@ import (
 	"github.com/lipstick-dev/lipstick/protocol"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
+	"github.com/lipstick-dev/lipstick/storage"
 	"github.com/lipstick-dev/lipstick/storage/sqlite"
 )
 
@@ -98,14 +99,6 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		return nil, merr
 	}
 
-	// Start the ingress before the harness: a harness that connects before the
-	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Workspace, p.SocketPath, opts.Version)
-	if err != nil {
-		return nil, err
-	}
-	closers = append(closers, func() error { return plane.Close(context.Background()) })
-
 	cfg := host.Config{
 		Provider:        provider,
 		AgentInstanceID: p.Def.Name,
@@ -123,12 +116,16 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		cfg.Recorder = memory.NewRecorder(memStore)
 	}
 
+	// Storage is resolved before the tool plane: delegation records the
+	// external agent's events, so the log has to exist first.
+	var eventLog storage.EventLog
 	switch {
 	case opts.Registry != nil && opts.EventLog != nil:
 		// Injected by a long-lived surface: one database shared by every
 		// session, closed by the owner, not by a session.
 		cfg.Store = opts.Registry
 		cfg.EventLog = opts.EventLog
+		eventLog = opts.EventLog
 	case !opts.NoPersist:
 		db, err := sqlite.Open(state.DBPath(p.StateDir))
 		if err != nil {
@@ -136,8 +133,22 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		}
 		cfg.Store = db.Store()
 		cfg.EventLog = db.EventLog()
+		eventLog = db.EventLog()
 		closers = append(closers, db.Close)
 	}
+
+	// Start the ingress before the harness: a harness that connects before the
+	// socket exists reports "MCP unavailable" and silently loses its tools.
+	plane, err := startToolPlane(ctx, p.Workspace, p.SocketPath, opts.Version, delegateConfig{
+		Command:       opts.DelegateAgent,
+		Events:        eventLog,
+		ParentSession: opts.SessionID,
+		Workspace:     p.Workspace,
+	})
+	if err != nil {
+		return nil, err
+	}
+	closers = append(closers, func() error { return plane.Close(context.Background()) })
 
 	h, err := host.New(cfg)
 	if err != nil {

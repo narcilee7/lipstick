@@ -43,6 +43,9 @@ type Options struct {
 	NoPersist bool
 	// Version is the lipstick build version, announced by the tool ingress.
 	Version string
+	// DelegateAgent, when set, is an external ACP agent our agent may hand
+	// subtasks to through the delegate_task tool (ADR-0011).
+	DelegateAgent []string
 
 	// Registry and EventLog let a long-lived surface (serve) own one database
 	// and share it across sessions. When both are set the pipeline does not

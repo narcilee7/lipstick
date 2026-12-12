@@ -28,6 +28,9 @@ type runInput struct {
 	Prompt    string
 	NoPersist bool
 	DryRun    bool
+	// DelegateAgent is an external ACP agent exposed to this agent as the
+	// delegate_task tool.
+	DelegateAgent []string
 }
 
 // runner carries the streams, which is what makes the command testable.
@@ -39,15 +42,16 @@ type runner struct {
 
 func (in runInput) options() pipeline.Options {
 	return pipeline.Options{
-		AgentDir:  in.AgentDir,
-		Harness:   in.Harness,
-		Binary:    in.Binary,
-		StateDir:  in.StateDir,
-		SessionID: in.SessionID,
-		Workspace: in.Workspace,
-		Prompt:    in.Prompt,
-		NoPersist: in.NoPersist,
-		Version:   version,
+		AgentDir:      in.AgentDir,
+		Harness:       in.Harness,
+		Binary:        in.Binary,
+		StateDir:      in.StateDir,
+		SessionID:     in.SessionID,
+		Workspace:     in.Workspace,
+		Prompt:        in.Prompt,
+		NoPersist:     in.NoPersist,
+		Version:       version,
+		DelegateAgent: in.DelegateAgent,
 	}
 }
 
@@ -133,6 +137,8 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&in.Workspace, "workspace", "", "override the workspace directory")
 	cmd.Flags().BoolVar(&in.NoPersist, "no-persist", false, "do not write sessions or events to disk")
 	cmd.Flags().BoolVar(&in.DryRun, "dry-run", false, "print the projection (files, args, losses) and exit")
+	cmd.Flags().StringSliceVar(&in.DelegateAgent, "delegate-agent", nil,
+		"external ACP agent command this agent may delegate subtasks to (repeatable)")
 	_ = cmd.MarkFlagRequired("agent")
 	return cmd
 }

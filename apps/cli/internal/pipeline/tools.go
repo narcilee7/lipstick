@@ -37,7 +37,7 @@ type toolPlane struct {
 // The listener is bound synchronously: a harness that starts before the socket
 // exists reports "MCP server unavailable" and the tools silently never exist,
 // which is exactly the failure mode ADR-0010 calls a capability lie.
-func startToolPlane(ctx context.Context, workspace, socketPath, version string) (*toolPlane, error) {
+func startToolPlane(ctx context.Context, workspace, socketPath, version string, extras ...delegateConfig) (*toolPlane, error) {
 	env := filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,
@@ -50,6 +50,13 @@ func startToolPlane(ctx context.Context, workspace, socketPath, version string) 
 	}
 
 	reg := capability.NewRegistry()
+	for _, extra := range extras {
+		if derr := registerDelegate(reg, extra); derr != nil {
+			_ = session.Close(ctx)
+			_ = env.Close(ctx)
+			return nil, derr
+		}
+	}
 	binding, err := environment.BindTools(ctx, session, reg)
 	if err != nil {
 		_ = session.Close(ctx)
