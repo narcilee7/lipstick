@@ -35,6 +35,7 @@ make ci         # fmt-check + tidy + vet + lint + test-race + build
 
 - **Phase 01 骨架**：`protocol`（事件/输入模型）、`harness`（契约接口 + fake/pi driver）、`storage`（端口 + mem 实现 + 共享 conformance）。
 - **Gateway 契约层**：`channel`（双工 Channel 契约 + 能力梯度 + 共享 conformance）、`channel/terminal|telegram|feishu`（薄适配器，SDK 组合）、`gateway`（确定性路由、出站降级队列、审批生命周期）、`gateway/edge`（pairing / allowlist / 审计）。
+- **Capability Bridge 入口**：`capability`（工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket，SDK 组合）。
 
 > 自研边界见 [ADR-0003](documents/decisions/0003-compose-not-build.md)：契约与治理自研，传输与平台适配复用成熟 SDK。
 

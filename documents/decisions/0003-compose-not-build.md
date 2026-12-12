@@ -31,8 +31,8 @@
 | --- | --- | --- |
 | Telegram | `github.com/go-telegram/bot` v1.31.1 | 长轮询、重试、限流、`answerCallbackQuery` 全在 SDK；`WithServerURL` 使其可离线测 |
 | 飞书/Lark | `github.com/larksuite/oapi-sdk-go/v3` v3.14.0 | **偏离**架构白名单：白名单里的 `chyroc/lark` 只有 REST，长连接事件订阅只有官方 SDK 的 `ws` 包提供 |
-| JSON-RPC 2.0 / ACP | `sourcegraph/jsonrpc2` 或 ACP 官方 Go 实现 | 现存 `internal/jsonrpc` 为零引用孤岛，不应用作 ACP 的基础 |
-| MCP ingress | `modelcontextprotocol/go-sdk` | 白名单内 |
+| JSON-RPC 2.0 / ACP | `sourcegraph/jsonrpc2` 或 ACP 官方 Go 实现 | 手写实现 `internal/jsonrpc` 已删除；Codex driver 需迁移到成熟实现（在办） |
+| MCP ingress | `modelcontextprotocol/go-sdk` v1.9.1 | 已落地：`gateway/mcp` 只负责传输生命周期与 registry→tool 映射，协议分帧/协商/schema 全由 SDK 负责 |
 | JSONL 分帧 | 保留 `internal/transport` | 60 行，且已处理 CRLF / U+2028 / 无尾 LF 的边界；换库收益小于风险 |
 | 凭据存储 | `99designs/keyring` | 白名单内 |
 | 调度 | `robfig/cron` | 白名单内 |
@@ -59,5 +59,5 @@
 
 - 依赖从 0 增加到 3 个直接依赖（telegram、飞书 SDK、其传递依赖）。这是有意的：它们替代了约 1500 行本该由上游维护的代码。
 - 适配器可在无凭据、无网络的情况下测试：Telegram 用 `WithServerURL` + `httptest`，飞书用注入的 `Client` 接口。真实卡片渲染与长连接仍需联调环境验证。
-- `internal/jsonrpc` 保留但标记为待替换（零引用）；接入 ACP 时必须改用成熟实现，不得在其上继续加功能。
+- 手写 JSON-RPC（`internal/jsonrpc`）已删除。`harness/codex` 曾依赖它，迁移到 `sourcegraph/jsonrpc2`（或 ACP 官方实现）是 Codex driver 的待办，不得再恢复手写版本。
 - 授权规则一旦超出 allowlist（prefix 规则、资源级规则），应换用 `casbin` 而非继续扩展手写判断。
