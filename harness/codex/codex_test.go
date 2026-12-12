@@ -162,12 +162,18 @@ func TestTurnRun(t *testing.T) {
 	srv.send(t, `{"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}`)
 
 	var types []protocol.EventType
+	var got []protocol.Event
 	for ev := range run.Events() {
 		types = append(types, ev.Type)
+		got = append(got, ev)
 	}
 	if _, err := run.Wait(); err != nil {
 		t.Fatal(err)
 	}
+
+	// The shared assertions (recorded frames above: a bash call, its output,
+	// and the usage that pays for it).
+	conformance.ToolActivity(t, got)
 
 	want := []protocol.EventType{
 		protocol.EventSystemInit, // synthesized: the contract opens every run with one

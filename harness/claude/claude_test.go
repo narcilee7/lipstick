@@ -564,3 +564,36 @@ func TestThinkingBlocksAreThoughtDeltas(t *testing.T) {
 		t.Fatalf("delta = %q", p.Delta)
 	}
 }
+
+// The recorded frames of one full turn, pushed through the converter in wire
+// order and then through the shared assertions. This is the Claude-shaped
+// version of "the run performed an action and paid for it": tool_use →
+// tool_result → result(usage), with the names an approval rule can match.
+func TestRecordedTurnSatisfiesTheConformanceChecks(t *testing.T) {
+	names := map[string]string{}
+	frames := []string{
+		`{"type":"system","subtype":"init","session_id":"s-1","model":"MiniMax-M3"}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"look first"},{"type":"tool_use","id":"call_1","name":"mcp__lipstick__ws__fs_read","input":{"path":"a.txt"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"pong","is_error":false}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"it says pong"}]}}`,
+		`{"type":"result","subtype":"success","session_id":"s-1","usage":{"input_tokens":11648,"output_tokens":283,"cache_read_input_tokens":11008,"cache_creation_input_tokens":0},"total_cost_usd":0.0708}`,
+	}
+	var events []protocol.Event
+	for _, f := range frames {
+		events = append(events, convert(json.RawMessage(f), func(string) {}, "2.1.318", capabilities, names)...)
+	}
+
+	conformance.CheckRunStream(t, events)
+	conformance.ToolActivity(t, events)
+
+	// And the specific Claude-only rule: the tool name is the one policy uses.
+	for _, ev := range events {
+		if ev.Type != protocol.EventToolCall {
+			continue
+		}
+		p, _ := protocol.PayloadAs[protocol.ToolCallPayload](ev)
+		if p.Name != "ws__fs_read" {
+			t.Fatalf("tool name = %q, want the canonical name", p.Name)
+		}
+	}
+}

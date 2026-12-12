@@ -5,23 +5,31 @@ package fake
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
+// ScriptStep is one scripted event. Delay is milliseconds to wait first.
 type ScriptStep struct {
-	Delay int // steps to wait before emitting, 0 = immediate
+	Delay int
 	Event protocol.Event
 }
 
 type Driver struct {
 	Caps    harness.CapabilitySet
 	Version string
-	mu      sync.Mutex
-	runs    int
+	// Script is emitted after system_init and before the turn's answer. It
+	// exists because the contract has shapes the default fake cannot produce
+	// (a tool call with a result, the usage that pays for the turn), and a
+	// suite that cannot produce them cannot check them.
+	Script []ScriptStep
+	mu     sync.Mutex
+	runs   int
 }
 
 func New() *Driver {
@@ -59,13 +67,17 @@ func (r *runtime) NewSession(_ context.Context, spec harness.SessionSpec) (harne
 	r.driver.runs++
 	n := r.driver.runs
 	r.driver.mu.Unlock()
-	return &session{ref: harness.SessionRef{Driver: "fake", Value: fmt.Sprintf("%s-%d", spec.ID, n)}}, nil
+	return &session{
+		driver: r.driver,
+		ref:    harness.SessionRef{Driver: "fake", Value: fmt.Sprintf("%s-%d", spec.ID, n)},
+	}, nil
 }
 
 func (r *runtime) Close(context.Context) error { r.closed = true; return nil }
 
 type session struct {
-	ref harness.SessionRef
+	driver *Driver
+	ref    harness.SessionRef
 }
 
 func (s *session) Ref() harness.SessionRef { return s.ref }
@@ -79,6 +91,12 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 		events <- protocol.Event{Type: protocol.EventSystemInit, Payload: protocol.SystemInitPayload{
 			Harness: "fake", HarnessVersion: "0.0.0-fake", Model: "fake-model",
 		}}
+		for _, step := range s.driver.script() {
+			if step.Delay > 0 {
+				time.Sleep(time.Duration(step.Delay) * time.Millisecond)
+			}
+			events <- step.Event
+		}
 		text := harness.PromptText(input)
 		events <- protocol.Event{Type: protocol.EventTextDelta, Payload: protocol.TextDeltaPayload{Delta: text}}
 		events <- protocol.Event{Type: protocol.EventTurnCompleted, Payload: protocol.TurnCompletedPayload{StopReason: "stop"}}
@@ -87,6 +105,44 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 }
 
 func (s *session) Close(context.Context) error { return nil }
+
+func (d *Driver) script() []ScriptStep {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]ScriptStep(nil), d.Script...)
+}
+
+// ToolTurnScript is one tool call with a result and the usage that pays for it.
+// The conformance suite drives the fake with this so the shared assertions run
+// against a reference implementation, not only against real engines.
+func ToolTurnScript() []ScriptStep {
+	return []ScriptStep{
+		{Event: protocol.Event{
+			Type:     protocol.EventToolCall,
+			CausedBy: "fake-call-1",
+			Payload: protocol.ToolCallPayload{
+				ToolCallID: "fake-call-1",
+				Name:       "bash",
+				Args:       json.RawMessage(`{"command":"ls"}`),
+				Status:     protocol.ToolCallStarted,
+			},
+		}},
+		{Event: protocol.Event{
+			Type:     protocol.EventToolCall,
+			CausedBy: "fake-call-1",
+			Payload: protocol.ToolCallPayload{
+				ToolCallID: "fake-call-1",
+				Name:       "bash",
+				Status:     protocol.ToolCallCompleted,
+				Result:     "a.txt\n",
+			},
+		}},
+		{Event: protocol.Event{
+			Type:    protocol.EventUsage,
+			Payload: protocol.UsagePayload{InputTokens: 120, OutputTokens: 8},
+		}},
+	}
+}
 
 type runHandle struct {
 	events chan protocol.Event

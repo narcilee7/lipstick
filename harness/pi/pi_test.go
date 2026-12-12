@@ -279,6 +279,10 @@ func TestToolCallsAndUsageAreDurable(t *testing.T) {
 	if usage[0].InputTokens != 295 || usage[0].OutputTokens != 62 || usage[0].CacheRead != 1280 || usage[0].CostUSD != 0.0004 {
 		t.Fatalf("usage = %+v", usage[0])
 	}
+
+	// The shared assertions: the same rules the other drivers are held to.
+	conformance.CheckRunStream(t, got)
+	conformance.ToolActivity(t, got)
 }
 
 // A failed tool call keeps its output as the error, so a replay shows what the

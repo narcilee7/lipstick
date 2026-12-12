@@ -29,6 +29,19 @@ func RunProviderSuite(t, provider)              // Start → NewSession → Run 
 
 逐引擎 transcript 回放仍然是 driver 包内的测试（pi/codex/claude 已各有一套），等版本矩阵建立后再提升为按版本参数化的套件。
 
+### 修正：ToolActivity（2026-12-12）
+
+一周内三个驱动栽在同一类 bug 上，而套件全绿：Pi 只映射了 3/11 种事件；Codex 读了一个不存在的字段（`item.itemType`）；Claude 把工具结果记成没名字、JSON 带引号、失败标成完成。**"开于 system_init、终于 turn_completed" 的流都满足上一条，所以那是假绿。**
+
+`ToolActivity(t, events)` 补上这一层：
+
+- 每个 `tool_call` 必须有名字、必须有 `caused_by`（且等于 `tool_call_id`）；
+- 有 started 就必须有配对的 completed/failed，失败必须带 `error` 且不带 `result`；
+- completed 的 `result` 不得是 JSON 字符串字面量（"把输出又 marshal 了一遍"的指纹）；
+- 至少一条 `usage` 且 token 之和不为零——这是 `budget:` 和一切花费报表的唯一输入。
+
+`harness/conformance/coverage_test.go` 再检查一遍形状：`harness/` 下任何带测试的驱动目录都必须调用 `ToolActivity`。**"以后记得加"不是机制**，这是同一条 ADR 里第一次把"测试有没有被调用"也写成测试。
+
 ## 非目标
 
 - 不在此包内解析任何一家的线协议。

@@ -15,6 +15,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/lipstick-dev/lipstick/harness"
@@ -144,4 +145,116 @@ func RunProviderSuite(t *testing.T, provider harness.Provider) {
 	if err := run.Cancel(ctx); err != nil {
 		t.Errorf("Cancel after completion: %v", err)
 	}
+}
+
+// ToolActivity validates the part of a run that a session log is *for*: what
+// the agent did, and what it cost.
+//
+// It exists because the same class of bug hit all three real drivers in one
+// week, and each time the suite stayed green: Pi mapped 3 of 11 event types,
+// Codex read a field that does not exist (`item.itemType`), and Claude recorded
+// tool results with no name, with the output JSON-quoted, and with failures
+// labelled completed. None of those are visible in a stream that only checks
+// "opens with system_init, ends with turn_completed". A run that performed
+// actions and reports none of them is not a passing run; it is a log that a
+// person will later trust and be wrong about.
+//
+// Every driver test calls this with events produced from recorded wire frames
+// (see coverage_test.go, which fails if a driver package stops calling it).
+func ToolActivity(t *testing.T, events []protocol.Event) {
+	t.Helper()
+
+	type call struct {
+		name string
+		args string
+	}
+	started := map[string]call{}
+	finished := map[string]bool{}
+	var usage []protocol.UsagePayload
+
+	for i, ev := range events {
+		switch ev.Type {
+		case protocol.EventToolCall:
+			p, ok := protocol.PayloadAs[protocol.ToolCallPayload](ev)
+			if !ok {
+				t.Fatalf("event %d: tool_call payload is %T", i, ev.Payload)
+			}
+			if p.ToolCallID == "" {
+				t.Fatalf("event %d: tool_call has no tool_call_id, so it cannot be correlated", i)
+			}
+			if p.Name == "" {
+				t.Fatalf("event %d: tool_call %s has no name; a replay cannot say what ran", i, p.ToolCallID)
+			}
+			// The id is the domain object that caused the event; the log's
+			// audit projection navigates by it.
+			if ev.CausedBy == "" {
+				t.Fatalf("event %d: tool_call %s has no caused_by", i, p.ToolCallID)
+			}
+			if ev.CausedBy != p.ToolCallID {
+				t.Fatalf("event %d: caused_by = %q, want the tool call id %q", i, ev.CausedBy, p.ToolCallID)
+			}
+
+			switch p.Status {
+			case protocol.ToolCallStarted:
+				started[p.ToolCallID] = call{name: p.Name, args: string(p.Args)}
+			case protocol.ToolCallCompleted, protocol.ToolCallFailed:
+				if _, ok := started[p.ToolCallID]; !ok {
+					t.Fatalf("event %d: %s finished without a started record", i, p.ToolCallID)
+				}
+				finished[p.ToolCallID] = true
+				if p.Status == protocol.ToolCallFailed {
+					if p.Error == "" {
+						t.Fatalf("event %d: failed tool call %s says nothing about why", i, p.ToolCallID)
+					}
+					if p.Result != "" {
+						t.Fatalf("event %d: failed tool call %s also reports a result", i, p.ToolCallID)
+					}
+				} else if isJSONQuoted(p.Result) {
+					// The exact shape of the Claude bug: content marshalled
+					// back to JSON, so every replay line had quotes around it.
+					t.Fatalf("event %d: result of %s is JSON-encoded (%s); a replay should show text",
+						i, p.ToolCallID, p.Result)
+				}
+			}
+
+		case protocol.EventUsage:
+			p, ok := protocol.PayloadAs[protocol.UsagePayload](ev)
+			if !ok {
+				t.Fatalf("event %d: usage payload is %T", i, ev.Payload)
+			}
+			usage = append(usage, p)
+		}
+	}
+
+	if len(started) == 0 {
+		t.Fatal("a run that performed a tool call reported no tool_call event; the engine did work nobody can audit")
+	}
+	for id := range started {
+		if !finished[id] {
+			t.Fatalf("tool call %s started and never finished", id)
+		}
+	}
+
+	// Usage is the budget brake's only input: a driver that drops it makes
+	// `budget:` and every spend report silently wrong.
+	if len(usage) == 0 {
+		t.Fatal("a run reported no usage event; token accounting and `budget:` cannot work")
+	}
+	total := 0
+	for _, u := range usage {
+		total += u.InputTokens + u.OutputTokens
+	}
+	if total == 0 {
+		t.Fatal("usage events carried no tokens")
+	}
+}
+
+// isJSONQuoted reports a string that is itself a JSON string literal, which is
+// what "the output was marshalled instead of read" looks like.
+func isJSONQuoted(s string) bool {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return false
+	}
+	var out string
+	return json.Unmarshal([]byte(s), &out) == nil
 }
