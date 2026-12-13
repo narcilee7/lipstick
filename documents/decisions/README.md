@@ -55,6 +55,7 @@ lipstick 的架构决策记录。状态为 `accepted` 的决策对架构文档�
 | --- | --- | --- |
 | [0009](./0009-environment-and-sandbox.md) | Environment 与 Sandbox：能力源与隔离执行分层 | accepted |
 | [0013](./0013-sandbox-enforcement.md) | 把沙箱接进 run：后果控制从"记录"变成"强制" | accepted |
+| [0042](./0042-process-tree-supervision.md) | 进程树监督：组终止 + 父死子亡（平台差异明写） | accepted |
 | [0023](./0023-container-backend.md) | 容器后端：CLI 驱动的 OCI 隔离 | accepted |
 | [0024](./0024-environments-and-amendment.md) | 环境即 driver：浏览器、SSH、Computer Use，以及原生修正案 | accepted |
 | [0028](./0028-lazy-environments.md) | 环境按需启动：Open 不等于占用资源 | accepted |

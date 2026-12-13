@@ -15,6 +15,11 @@ func applySysProcAttr(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
+	// A run in its own process group is no longer reached by the terminal's
+	// signals, which is what makes group termination possible — and what makes
+	// a hard death of this process orphan the group. Ask the kernel to kill it
+	// when we go (Linux only; see parentdeath_linux.go).
+	setParentDeath(cmd)
 }
 
 // signalGroup signals the child's process group; sig true means SIGKILL,

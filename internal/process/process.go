@@ -69,6 +69,15 @@ func Start(spec Spec) (*Proc, error) {
 	return StartCmd(cmd)
 }
 
+// Prepare gives a command the same supervision Start applies — its own process
+// group and, on Linux, death with the parent — for callers that must start it
+// themselves (the MCP command transport owns its own Start).
+//
+// Without it a stdio MCP server is a child of lipstick that nothing can reach:
+// no group to signal, no parent-death signal, so a hard death of lipstick leaves
+// it running with the credentials it was handed.
+func Prepare(cmd *exec.Cmd) { applySysProcAttr(cmd) }
+
 // StartCmd starts an already-constructed command (for example one wrapped by
 // a sandbox backend) under the same process-group supervision as Start.
 // cmd.Stdout must be nil: StartCmd owns the stdout pipe and exposes it via
@@ -115,6 +124,16 @@ func startCmd(cmd *exec.Cmd, cleanup func()) (*Proc, error) {
 		})
 	}()
 	return p, nil
+}
+
+// PID is the supervised process's id, and with it the id of its process group
+// (Start makes the child a group leader). Callers use it for logs and for
+// asserting cleanup; they must not signal it themselves.
+func (p *Proc) PID() int {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
 }
 
 // Stdout returns the process stdout stream.

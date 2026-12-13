@@ -22,6 +22,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/lipstick-dev/lipstick/capability"
+	"github.com/lipstick-dev/lipstick/internal/process"
 )
 
 // Transport names accepted by a ServerConfig.
@@ -252,6 +253,10 @@ func transportFor(cfg ServerConfig) (sdkmcp.Transport, error) {
 		// #nosec G204 -- the command comes from operator configuration, which
 		// is exactly as trusted as lipstick's own config file.
 		cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)
+		// The SDK starts this command itself, so supervision has to be applied
+		// here: group membership for a later group kill, and (on Linux) death
+		// with lipstick. A server that survives us keeps its credentials.
+		process.Prepare(cmd)
 		cmd.Dir = cfg.WorkDir
 		if cfg.Env != nil {
 			cmd.Env = os.Environ()
