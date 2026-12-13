@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"sort"
 
@@ -215,14 +216,33 @@ type CompactionResult struct {
 //
 // Drivers use it when spawning: a definition's env is part of the agent's
 // world, not an implementation detail of one engine.
+// EnvList renders a definition's environment as the child's environment: the
+// inherited one first, then these values on top.
+//
+// Layering is the only correct semantic. A harness is a program with a PATH, a
+// HOME and a language runtime: passing only the definition's variables started
+// the engine without them, and every real engine exited immediately ("run:
+// write |1: file already closed", which is what a dead child looks like from
+// the writer's side). Found by running an agent that declared one `env:` entry.
+//
+// Later entries win, so `os.Environ()` first is what makes the definition's
+// values overrides rather than the whole world.
 func EnvList(env map[string]string) []string {
+	base := os.Environ()
 	if len(env) == 0 {
+		// nil, not an empty slice: process.Spec.Env documents nil as "inherit",
+		// and callers rely on that to mean "do nothing".
 		return nil
 	}
-	out := make([]string, 0, len(env))
-	for k, v := range env {
-		out = append(out, k+"="+v)
+	out := make([]string, 0, len(base)+len(env))
+	out = append(out, base...)
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
 	}
-	sort.Strings(out) // deterministic argv/env for transcripts and tests
+	sort.Strings(keys) // deterministic argv/env for transcripts and tests
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
 	return out
 }
