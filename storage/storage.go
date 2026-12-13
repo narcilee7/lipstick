@@ -22,6 +22,13 @@ type EventLog interface {
 	// Read returns durable events with seq > from, in order, at most limit.
 	Read(ctx context.Context, sessionID string, from int64, limit int) ([]protocol.Event, error)
 	Latest(ctx context.Context, sessionID string) (int64, error)
+	// DeleteSession removes one session's durable events and reports how many
+	// were removed. It is the primitive retention is built on: a session whose
+	// events are gone can no longer be replayed, which is exactly the point.
+	//
+	// Sequence numbers restart from 0 for a deleted session, so both backends
+	// agree on what a fresh session with the same id looks like.
+	DeleteSession(ctx context.Context, sessionID string) (int, error)
 }
 
 type SessionRecord struct {
@@ -90,6 +97,14 @@ type SessionRepo interface {
 	Upsert(ctx context.Context, rec SessionRecord) error
 	Get(ctx context.Context, id string) (SessionRecord, error)
 	ListByInstance(ctx context.Context, agentInstanceID string) ([]SessionRecord, error)
+	// List returns every session, newest first. Retention needs all of them;
+	// no other caller should, because the answer grows with the database.
+	List(ctx context.Context) ([]SessionRecord, error)
+	// Delete removes one session record. Its events are a separate aggregate
+	// (see EventLog.DeleteSession), so a caller that wants both gone deletes
+	// events first: a session with no events is inert, a session record with
+	// events and no owner is a leak.
+	Delete(ctx context.Context, id string) error
 }
 
 type IdentityRepo interface {

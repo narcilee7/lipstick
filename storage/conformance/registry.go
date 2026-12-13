@@ -6,6 +6,7 @@ package conformance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -285,4 +286,67 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// RunSessionRetentionSuite covers the two methods retention needs. They are in
+// the shared suite for the usual reason: a backend that lists in a different
+// order, or deletes a session the other one keeps, would make `state prune`
+// behave differently per installation.
+func RunSessionRetentionSuite(t *testing.T, newStore func() storage.Store) {
+	t.Helper()
+	ctx := context.Background()
+	base := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	seed := func(s storage.Store) {
+		for i, age := range []time.Duration{0, time.Hour, 2 * time.Hour} {
+			id := fmt.Sprintf("s-%d", i)
+			if err := s.Sessions().Upsert(ctx, storage.SessionRecord{
+				ID:              id,
+				AgentInstanceID: "agent",
+				Model:           "m",
+				CreatedAt:       base.Add(-age),
+				UpdatedAt:       base.Add(-age),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("lists newest first", func(t *testing.T) {
+		s := newStore()
+		seed(s)
+		list, err := s.Sessions().List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 3 {
+			t.Fatalf("List returned %d sessions", len(list))
+		}
+		for i := 1; i < len(list); i++ {
+			if list[i].CreatedAt.After(list[i-1].CreatedAt) {
+				t.Fatalf("List is not newest-first: %v", []string{list[0].ID, list[1].ID, list[2].ID})
+			}
+		}
+	})
+
+	t.Run("deletes one session and reports a miss afterwards", func(t *testing.T) {
+		s := newStore()
+		seed(s)
+		if err := s.Sessions().Delete(ctx, "s-1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Sessions().Get(ctx, "s-1"); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("Get after delete = %v, want ErrNotFound", err)
+		}
+		if err := s.Sessions().Delete(ctx, "s-1"); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("second delete = %v, want ErrNotFound (retention must be able to tell a miss from a failure)", err)
+		}
+		list, err := s.Sessions().List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("List = %d sessions, want 2", len(list))
+		}
+	})
 }

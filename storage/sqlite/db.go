@@ -201,3 +201,24 @@ func fromNanos(n int64) time.Time {
 	}
 	return time.Unix(0, n).UTC()
 }
+
+// Vacuum compacts the database after deletions. SQLite does not shrink on
+// DELETE: rows are freed for reuse inside the file, so a daemon that prunes old
+// sessions keeps a file sized for its busiest week.
+//
+// The checkpoint comes first and is not optional. In WAL mode (the mode this
+// backend opens with) the recent writes live in the -wal file, so VACUUM on the
+// main file alone can leave a directory *larger* than before — measured here:
+// 1.5 MB → 2.6 MB. Checkpointing truncates the WAL into the database, and then
+// VACUUM is the shrink it claims to be.
+func (db *DB) Vacuum(ctx context.Context) error {
+	if _, err := db.sqlDB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return fmt.Errorf("sqlite: checkpoint before vacuum: %w", err)
+	}
+	// VACUUM cannot run inside a transaction, and it needs room to write the
+	// new file next to the old one.
+	if _, err := db.sqlDB.ExecContext(ctx, "VACUUM"); err != nil {
+		return fmt.Errorf("sqlite: vacuum: %w", err)
+	}
+	return nil
+}

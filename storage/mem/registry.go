@@ -135,6 +135,37 @@ func (r sessionRepo) Get(_ context.Context, id string) (storage.SessionRecord, e
 	return out, err
 }
 
+func (r sessionRepo) List(_ context.Context) ([]storage.SessionRecord, error) {
+	var out []storage.SessionRecord
+	err := r.with(func(st *state) error {
+		out = make([]storage.SessionRecord, 0, len(st.sessions))
+		for _, rec := range st.sessions {
+			out = append(out, rec)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (r sessionRepo) Delete(_ context.Context, id string) error {
+	return r.with(func(st *state) error {
+		if _, ok := st.sessions[id]; !ok {
+			return storage.ErrNotFound
+		}
+		delete(st.sessions, id)
+		return nil
+	})
+}
+
 func (r sessionRepo) ListByInstance(_ context.Context, agentInstanceID string) ([]storage.SessionRecord, error) {
 	var out []storage.SessionRecord
 	err := r.with(func(st *state) error {

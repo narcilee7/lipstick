@@ -12,4 +12,8 @@ func TestRegistryStore(t *testing.T) {
 	conformance.RunRegistrySuite(t, func() storage.Store {
 		return mem.NewStore()
 	})
+
+	conformance.RunSessionRetentionSuite(t, func() storage.Store {
+		return mem.NewStore()
+	})
 }

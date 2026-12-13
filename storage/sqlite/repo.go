@@ -66,6 +66,29 @@ func (r sessionRepo) Get(ctx context.Context, id string) (storage.SessionRecord,
 	return fromSessionDTO(dto), nil
 }
 
+func (r sessionRepo) List(ctx context.Context) ([]storage.SessionRecord, error) {
+	var dtos []model.Session
+	if err := r.db.WithContext(ctx).Order("created_at DESC, id DESC").Find(&dtos).Error; err != nil {
+		return nil, err
+	}
+	out := make([]storage.SessionRecord, 0, len(dtos))
+	for _, d := range dtos {
+		out = append(out, fromSessionDTO(d))
+	}
+	return out, nil
+}
+
+func (r sessionRepo) Delete(ctx context.Context, id string) error {
+	res := r.db.WithContext(ctx).Where("id = ?", id).Delete(&model.Session{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return storage.ErrNotFound
+	}
+	return nil
+}
+
 func (r sessionRepo) ListByInstance(ctx context.Context, agentInstanceID string) ([]storage.SessionRecord, error) {
 	var dtos []model.Session
 	if err := r.db.WithContext(ctx).

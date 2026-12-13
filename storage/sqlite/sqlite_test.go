@@ -26,13 +26,17 @@ func openDB(t testing.TB) *sqlite.DB {
 }
 
 func TestEventLog(t *testing.T) {
-	conformance.RunEventLogSuite(t, func() storage.EventLog {
-		return openDB(t).EventLog()
-	})
+	newLog := func() storage.EventLog { return openDB(t).EventLog() }
+	conformance.RunEventLogSuite(t, newLog)
+	conformance.RunEventLogDeleteSuite(t, newLog)
 }
 
 func TestRegistry(t *testing.T) {
 	conformance.RunRegistrySuite(t, func() storage.Store {
+		return openDB(t).Store()
+	})
+
+	conformance.RunSessionRetentionSuite(t, func() storage.Store {
 		return openDB(t).Store()
 	})
 }
