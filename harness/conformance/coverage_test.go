@@ -1,6 +1,6 @@
 package conformance
 
-// The suite is only a defence if every driver runs it. `ToolActivity` is a
+// The suite is only a defense if every driver runs it. `ToolActivity` is a
 // function a driver's test has to call, and "somebody will remember" is not a
 // mechanism — three drivers shipped without these events, one of them for
 // months, and every run of the suite was green.

@@ -154,7 +154,7 @@ func RunProviderSuite(t *testing.T, provider harness.Provider) {
 // week, and each time the suite stayed green: Pi mapped 3 of 11 event types,
 // Codex read a field that does not exist (`item.itemType`), and Claude recorded
 // tool results with no name, with the output JSON-quoted, and with failures
-// labelled completed. None of those are visible in a stream that only checks
+// labeled completed. None of those are visible in a stream that only checks
 // "opens with system_init, ends with turn_completed". A run that performed
 // actions and reports none of them is not a passing run; it is a log that a
 // person will later trust and be wrong about.
@@ -210,7 +210,7 @@ func ToolActivity(t *testing.T, events []protocol.Event) {
 						t.Fatalf("event %d: failed tool call %s also reports a result", i, p.ToolCallID)
 					}
 				} else if isJSONQuoted(p.Result) {
-					// The exact shape of the Claude bug: content marshalled
+					// The exact shape of the Claude bug: content marshaled
 					// back to JSON, so every replay line had quotes around it.
 					t.Fatalf("event %d: result of %s is JSON-encoded (%s); a replay should show text",
 						i, p.ToolCallID, p.Result)
@@ -250,7 +250,7 @@ func ToolActivity(t *testing.T, events []protocol.Event) {
 }
 
 // isJSONQuoted reports a string that is itself a JSON string literal, which is
-// what "the output was marshalled instead of read" looks like.
+// what "the output was marshaled instead of read" looks like.
 func isJSONQuoted(s string) bool {
 	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
 		return false

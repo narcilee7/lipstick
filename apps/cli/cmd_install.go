@@ -87,8 +87,8 @@ func copyTree(src, dst string) error {
 		if d.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("install: refusing symlink %s", rel)
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+		if mkdirErr := os.MkdirAll(filepath.Dir(target), 0o755); mkdirErr != nil {
+			return mkdirErr
 		}
 		in, err := os.Open(p)
 		if err != nil {

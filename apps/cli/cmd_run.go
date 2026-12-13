@@ -42,7 +42,7 @@ type runner struct {
 	Out io.Writer
 	Err io.Writer
 	In  io.Reader
-	// interrupted explains a cancelled context in the durable record. Nil means
+	// interrupted explains a canceled context in the durable record. Nil means
 	// "the caller stopped us", which is the truth for anything that is not a
 	// signal (a test, a parent context expiring).
 	interrupted func() string

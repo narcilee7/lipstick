@@ -39,6 +39,23 @@ func write(t *testing.T, root, rel, content string) {
 	}
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func textInbound(from, text string) channel.Inbound {
 	return channel.Inbound{
 		MessageID: "m-" + text,
@@ -77,7 +94,7 @@ func TestServeAnswersInboundOnChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -122,7 +139,7 @@ func TestServeRejectsUnpairedIdentity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -204,7 +221,7 @@ func TestDreamingRunsOnInterval(t *testing.T) {
 
 	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
 	dreamer := &countingDreamer{}
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -282,7 +299,7 @@ func TestStartupTellsTheOwnerAboutPreviousSessions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -324,7 +341,7 @@ func TestStartupTellsTheOwnerAboutPreviousSessions(t *testing.T) {
 func TestServeHTTPWithoutAChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -372,7 +389,7 @@ func TestOwnerManagesMemoryFromTheChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -423,7 +440,7 @@ func TestOwnerSeesStatusAndCanHandOff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{

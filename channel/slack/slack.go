@@ -224,7 +224,10 @@ func (c *Channel) openSocket(ctx context.Context) (string, error) {
 type wsSocket struct{ conn *websocket.Conn }
 
 func dialWebsocket(ctx context.Context, url string) (Socket, error) {
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
+	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -29,32 +29,32 @@ func Export(dir string, w io.Writer) error {
 		if p == root {
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return relErr
 		}
 		rel = filepath.ToSlash(rel)
 		if !cleanRelative(rel) {
 			return fmt.Errorf("state: refusing to export %s", rel)
 		}
-		info, err := d.Info()
-		if err != nil {
-			return err
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return infoErr
 		}
-		hdr, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
+		hdr, headerErr := tar.FileInfoHeader(info, "")
+		if headerErr != nil {
+			return headerErr
 		}
 		hdr.Name = rel
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
+		if writeErr := tw.WriteHeader(hdr); writeErr != nil {
+			return writeErr
 		}
 		if d.IsDir() || !info.Mode().IsRegular() {
 			return nil
 		}
-		f, err := os.Open(p)
-		if err != nil {
-			return err
+		f, openErr := os.Open(p)
+		if openErr != nil {
+			return openErr
 		}
 		_, copyErr := io.Copy(tw, f)
 		closeErr := f.Close()
@@ -82,8 +82,8 @@ func Import(dir string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
+	if mkdirErr := os.MkdirAll(root, 0o700); mkdirErr != nil {
+		return mkdirErr
 	}
 	gz, err := gzip.NewReader(r)
 	if err != nil {

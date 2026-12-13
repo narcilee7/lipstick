@@ -172,8 +172,8 @@ func Run(ctx context.Context, req Request, opts Options) (Result, error) {
 	defer cb.Close()
 
 	if opts.Open != nil {
-		if err := opts.Open(authURL); err != nil {
-			fmt.Fprintf(opts.Out, "could not open a browser (%v).\n", err)
+		if openErr := opts.Open(authURL); openErr != nil {
+			fmt.Fprintf(opts.Out, "could not open a browser (%v).\n", openErr)
 		}
 	}
 	if opts.OnURL != nil {
@@ -207,9 +207,9 @@ func Run(ctx context.Context, req Request, opts Options) (Result, error) {
 	if !res.Refreshable {
 		// No refresh token: store the access token as a plain value. It works
 		// until it expires, and WithOAuth will inject it unchanged — which is
-		// the honest behaviour, and the caller is told to sign in again.
-		if err := opts.Store.Set(ctx, secret, tok.AccessToken); err != nil {
-			return res, err
+		// the honest behavior, and the caller is told to sign in again.
+		if storeErr := opts.Store.Set(ctx, secret, tok.AccessToken); storeErr != nil {
+			return res, storeErr
 		}
 		fmt.Fprintf(opts.Out, "signed in, but the server returned no refresh token: the credential expires at %s and then you sign in again.\n",
 			res.ExpiresAt.Format(time.RFC3339))
@@ -263,7 +263,7 @@ func Discover(ctx context.Context, c *http.Client, endpoint string) (Metadata, s
 	for _, cand := range wellKnown(u, "oauth-protected-resource") {
 		var pr Resource
 		tried = append(tried, cand)
-		if err := getJSON(ctx, c, cand, &pr); err != nil {
+		if getErr := getJSON(ctx, c, cand, &pr); getErr != nil {
 			continue
 		}
 		if len(pr.AuthorizationServers) > 0 {
@@ -529,17 +529,17 @@ func codeFromPaste(raw, state string) (string, error) {
 		return "", errors.New("no pasted redirect URL")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.RawQuery == "" {
-		return raw, nil // a bare code
+	if err == nil && u.RawQuery != "" {
+		q := u.Query()
+		if e := q.Get("error"); e != "" {
+			return "", fmt.Errorf("authorization failed: %s %s", e, q.Get("error_description"))
+		}
+		if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
+			return "", errors.New("pasted redirect has a different state; it belongs to another sign-in")
+		}
+		return q.Get("code"), nil
 	}
-	q := u.Query()
-	if e := q.Get("error"); e != "" {
-		return "", fmt.Errorf("authorization failed: %s %s", e, q.Get("error_description"))
-	}
-	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
-		return "", errors.New("pasted redirect has a different state; it belongs to another sign-in")
-	}
-	return q.Get("code"), nil
+	return raw, nil // a bare code
 }
 
 type tokenResponse struct {

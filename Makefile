@@ -1,34 +1,47 @@
-GO      ?= go
-PKG     ?= ./...
-BIN     ?= lipstick
-CLI     ?= ./apps/cli
-COVER   ?= coverage.out
+GO         ?= go
+PKG        ?= ./...
+BIN        ?= lipstick
+CLI        ?= ./apps/cli
+COVER      ?= coverage.out
+VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || printf dev)
+COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || printf none)
+BUILD_DATE ?= $(shell git log -1 --format=%cI 2>/dev/null || printf unknown)
+LDFLAGS    ?= -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(BUILD_DATE)
+GORELEASER ?= goreleaser
 # golangci-lint is usually installed via `go install`, which lands in
 # GOPATH/bin — not always on PATH. The lint recipe resolves PATH first and
 # falls back to $(go env GOPATH)/bin. (Portable across GNU and BSD make.)
 LINT    = golangci-lint
 
-.PHONY: all build test test-race cover vet lint fmt fmt-check tidy clean ci help modelgw modelgw-build
+.PHONY: all build test test-race cover vet lint fmt fmt-check tidy clean ci help modelgw modelgw-build dist release-check
 
 all: fmt-check vet test build
 
 help:
-	@echo "build      compile $(BIN) from $(CLI)"
-	@echo "test       run unit tests"
-	@echo "test-race  run tests with the race detector"
-	@echo "cover      run tests and write $(COVER), then summarize"
-	@echo "vet        go vet"
-	@echo "fmt        gofmt -w the tree"
-	@echo "fmt-check  fail if any file is not gofmt'd"
-	@echo "tidy       go mod tidy + verify no diff"
-	@echo "lint       $(LINT) (errcheck/govet/staticcheck/... + gofmt/goimports)"
-	@echo "arch       architecture assertions (composition root, core purity, layering)"
-	@echo "ci         fmt-check + tidy + vet + lint + test-race + build + modelgw"
-	@echo "modelgw    test + build the model gateway (separate module, ADR-0005)"
-	@echo "clean      remove build and coverage output"
+	@echo "build         compile $(BIN) from $(CLI) with build metadata"
+	@echo "test          run unit tests"
+	@echo "test-race     run tests with the race detector"
+	@echo "cover         run tests and write $(COVER), then summarize"
+	@echo "vet           go vet"
+	@echo "fmt           gofmt -w the tree"
+	@echo "fmt-check     fail if any file is not gofmt'd"
+	@echo "tidy          go mod tidy + verify no diff"
+	@echo "lint          $(LINT) (errcheck/govet/staticcheck/... + gofmt/goimports)"
+	@echo "arch          architecture assertions (composition root, core purity, layering)"
+	@echo "ci            fmt-check + tidy + vet + lint + test-race + build + modelgw"
+	@echo "modelgw       test + build the model gateway (separate module, ADR-0005)"
+	@echo "dist          build all release archives in dist/ (snapshot, no publish)"
+	@echo "release-check validate .goreleaser.yaml"
+	@echo "clean         remove build, coverage and release output"
 
 build:
-	$(GO) build -trimpath -o $(BIN) $(CLI)
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(CLI)
+
+dist:
+	$(GORELEASER) release --snapshot --clean
+
+release-check:
+	$(GORELEASER) check
 
 test:
 	$(GO) test $(PKG)
@@ -84,6 +97,7 @@ tidy:
 clean:
 	$(GO) clean
 	rm -f $(BIN) $(COVER)
+	rm -rf dist
 
 # The model gateway is a separate Go module (ADR-0005): the root module cannot
 # import it, and ./... does not descend into it.

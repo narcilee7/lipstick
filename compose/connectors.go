@@ -80,8 +80,8 @@ func buildConnectors(def agent.Definition, secrets credential.Store, red *redact
 		// and, for an OAuth connector, that it can still be refreshed. A
 		// connector that fails this refuses to start rather than running
 		// unsigned (ADR-0038).
-		if _, err := secrets.Get(context.Background(), c.Secret); err != nil {
-			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
+		if _, secretErr := secrets.Get(context.Background(), c.Secret); secretErr != nil {
+			return nil, fmt.Errorf("connector %q: %w", c.Name, secretErr)
 		}
 		// stdio servers get one environment for the life of the process; http
 		// servers are asked for headers on every request, so a token that

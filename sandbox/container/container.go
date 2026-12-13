@@ -82,7 +82,7 @@ func New(opts Options) (*Backend, error) {
 	probe.Env = dockerEnv(opts.DockerHost)
 	out, err := probe.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s daemon is not reachable: %v", sandbox.ErrUnavailable, name, err)
+		return nil, fmt.Errorf("%w: %s daemon is not reachable: %w", sandbox.ErrUnavailable, name, err)
 	}
 
 	image := opts.Image
@@ -143,9 +143,9 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 	var proxyEnv []string
 	var proxyCleanup func()
 	if cp.Network == sandbox.NetworkAllowlist {
-		proxy, err := egress.Start("0.0.0.0:0", cp.Allowlist)
-		if err != nil {
-			return nil, err
+		proxy, proxyErr := egress.Start("0.0.0.0:0", cp.Allowlist)
+		if proxyErr != nil {
+			return nil, proxyErr
 		}
 		proxyCleanup = func() { _ = proxy.Close() }
 		proxyEnv = proxy.EnvFor("host.docker.internal")
@@ -235,7 +235,7 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 		if _, err := os.Stat(p); err != nil {
 			continue
 		}
-		target := containerWork
+		var target string
 		if rel, err := filepath.Rel(hostWork, p); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 			target = path.Join(containerWork, filepath.ToSlash(rel))
 		} else {

@@ -18,6 +18,27 @@ apps/cli/internal/serve/    # daemon：gateway 驱动 compose，每会话一个 
 components/   # 可复用 TUI 组件（theme/transcript/composer/approval/status/tui）
 ```
 
+## 安装
+
+macOS / Linux（默认安装到 `~/.local/bin`，不依赖 sudo）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/narcilee7/lipstick/main/scripts/install.sh | sh
+```
+
+安装指定版本或自定义目录：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/narcilee7/lipstick/main/scripts/install.sh | sh -s -- v0.1.0
+curl -fsSL https://raw.githubusercontent.com/narcilee7/lipstick/main/scripts/install.sh | LIPSTICK_INSTALL_DIR="$HOME/bin" sh -s -- v0.1.0
+```
+
+Windows 从 [GitHub Releases](https://github.com/narcilee7/lipstick/releases) 下载对应架构的 `.zip`，解压后将 `lipstick.exe` 加入 `PATH`。每个 Release 同时提供六个平台的压缩包、`checksums.txt`（SHA-256）和 GitHub 构建来源证明；Unix 安装脚本会自动核对校验和。
+
+```bash
+lipstick version
+```
+
 ## 开发
 
 ```bash
@@ -32,9 +53,22 @@ make fmt-check  # 校验格式
 make tidy       # go mod tidy 并校验未产生 diff
 make modelgw    # 模型网关：测试 + 编译（独立 module）
 make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
+make dist       # GoReleaser 快照：在 dist/ 构建六平台制品，不发布
+make release-check # 校验 GoReleaser 配置
 ```
 
-`make help` 可列出全部目标。
+`make help` 可列出全部目标。本地快照与校验需要先安装 [GoReleaser v2](https://goreleaser.com/install/)。
+
+## 发布
+
+CI 在 PR 和 `main` 上运行 Ubuntu / macOS / Windows 测试、格式与依赖检查、lint、模型网关测试，并上传六平台快照制品。正式版本使用语义化标签，推送后由 `Release` workflow 重跑质量门禁并发布：
+
+```bash
+git tag -a v0.1.0 -m "lipstick v0.1.0"
+git push origin v0.1.0
+```
+
+标签 `v0.1.0` 会生成版本号 `0.1.0`；`v0.2.0-rc.1`、`v0.2.0-beta.1` 等标签自动发布为 prerelease。发布结果包含 darwin / linux / windows 的 amd64 与 arm64 压缩包、SHA-256 校验和、自动变更日志和构建来源证明。workflow 只需仓库自带的 `GITHUB_TOKEN`，无需额外密钥。
 
 当前进度：
 

@@ -51,14 +51,7 @@ func (v OAuthValue) Encode() (string, error) {
 	if v.AccessToken == "" {
 		return "", errors.New("credential: oauth value has no access token")
 	}
-	data, err := json.Marshal(oauthDocument{
-		AccessToken:  v.AccessToken,
-		RefreshToken: v.RefreshToken,
-		TokenURL:     v.TokenURL,
-		ClientID:     v.ClientID,
-		ClientSecret: v.ClientSecret,
-		ExpiresAt:    v.ExpiresAt,
-	})
+	data, err := json.Marshal(oauthDocument(v))
 	if err != nil {
 		return "", err
 	}
@@ -74,14 +67,7 @@ func ParseOAuth(raw string) (OAuthValue, bool) {
 	if json.Unmarshal([]byte(raw), &doc) != nil || !doc.valid() {
 		return OAuthValue{}, false
 	}
-	return OAuthValue{
-		AccessToken:  doc.AccessToken,
-		RefreshToken: doc.RefreshToken,
-		TokenURL:     doc.TokenURL,
-		ClientID:     doc.ClientID,
-		ClientSecret: doc.ClientSecret,
-		ExpiresAt:    doc.ExpiresAt,
-	}, true
+	return OAuthValue(doc), true
 }
 
 // IsOAuth reports whether a stored value refreshes itself. A plain token — the

@@ -73,7 +73,7 @@ func (r runner) pump(ctx context.Context, sess *compose.Session) error {
 
 // stop is what Ctrl-C does now.
 //
-// Before this existed, cancelling the context returned immediately: the process
+// Before this existed, canceling the context returned immediately: the process
 // exited, the engine was never told, the deferred Close never ran (so the turn
 // was not captured into memory), and the session log ended wherever it happened
 // to be — with no way to tell a killed turn from a running one.

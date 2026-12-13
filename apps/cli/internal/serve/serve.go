@@ -132,8 +132,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	if cfg.OwnerIdentity.User != "" {
-		if err := bindOwner(ctx, db.Store(), owner, cfg.OwnerIdentity); err != nil {
-			return err
+		if bindErr := bindOwner(ctx, db.Store(), owner, cfg.OwnerIdentity); bindErr != nil {
+			return bindErr
 		}
 		fmt.Fprintf(notify, "serve: owner %s bound to %s:%s\n", owner, cfg.OwnerIdentity.Channel, cfg.OwnerIdentity.User)
 	}
@@ -154,9 +154,9 @@ func Run(ctx context.Context, cfg Config) error {
 	sessions := newManager(runCtx, base, db)
 	running := map[string]*manager{proj.Definition.Name: sessions}
 	for _, dir := range cfg.Agents {
-		extra, _, name, err := startInstance(runCtx, base, db, stateDir, dir)
-		if err != nil {
-			return err
+		extra, _, name, startErr := startInstance(runCtx, base, db, stateDir, dir)
+		if startErr != nil {
+			return startErr
 		}
 		if _, taken := running[name]; taken {
 			return fmt.Errorf("serve: two agents are named %q", name)

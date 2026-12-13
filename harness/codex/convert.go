@@ -16,7 +16,7 @@ import (
 // field is `item.type`, so *every* item lifecycle frame was dropped and a
 // Codex session's log contained the answer and none of the actions. A wrong
 // field name fails silently by design here (unknown item types are skipped), so
-// the only defence is mapping against the schema and testing recorded frames.
+// the only defense is mapping against the schema and testing recorded frames.
 //
 // Mapped items (ThreadItem variants):
 //
@@ -294,7 +294,7 @@ func object(key, value string) json.RawMessage {
 }
 
 // mcpText is what a replay can show of an MCP tool result: the text blocks.
-// The content array is MCP-shaped, so anything not text is summarised rather
+// The content array is MCP-shaped, so anything not text is summarized rather
 // than dropped silently.
 func (it item) mcpText() string {
 	if it.Result == nil {

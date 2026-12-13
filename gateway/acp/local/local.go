@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/lipstick-dev/lipstick/gateway/acp"
@@ -202,8 +201,7 @@ func (t *Terminals) Create(ctx context.Context, req acp.TerminalCreateRequest) (
 	for _, e := range req.Env {
 		cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
 	}
-	// Own process group so kill takes the whole tree, not just the shell.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	prepareCommand(cmd)
 
 	var cleanup func() error
 	if t.Wrap != nil {
@@ -232,7 +230,7 @@ func (t *Terminals) Create(ctx context.Context, req acp.TerminalCreateRequest) (
 	term := &terminal{cmd: cmd, buf: buf, limit: limit, done: make(chan struct{}), cleanup: cleanup}
 	go func() {
 		err := cmd.Wait()
-		term.exit = exitOf(cmd, err)
+		term.exit = exitOf(err)
 		close(term.done)
 	}()
 
@@ -275,8 +273,8 @@ func (t *Terminals) WaitForExit(ctx context.Context, _, terminalID string) (acp.
 	}
 }
 
-// Kill implements acp.Terminals: the whole process group goes, so a shell's
-// children cannot survive their parent.
+// Kill implements acp.Terminals. Unix terminals kill the whole process group;
+// other platforms terminate the direct child.
 func (t *Terminals) Kill(_ context.Context, _, terminalID string) error {
 	term, err := t.lookup(terminalID)
 	if err != nil {
@@ -287,14 +285,7 @@ func (t *Terminals) Kill(_ context.Context, _, terminalID string) error {
 		return nil
 	default:
 	}
-	if term.cmd.Process == nil {
-		return nil
-	}
-	if err := syscall.Kill(-term.cmd.Process.Pid, syscall.SIGKILL); err != nil {
-		// Fall back to the process itself (no group, e.g. after a setuid
-		// boundary); still better than leaving it running.
-		_ = term.cmd.Process.Kill()
-	}
+	killCommand(term.cmd)
 	select {
 	case <-term.done:
 	case <-time.After(2 * time.Second):
@@ -357,19 +348,18 @@ func (t *Terminals) insideRoot(p string) bool {
 	return p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
 }
 
-func exitOf(cmd *exec.Cmd, err error) acp.TerminalExit {
+func exitOf(err error) acp.TerminalExit {
 	code := 0
 	if err != nil {
 		code = 1
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			code = exitErr.ExitCode()
-			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				return acp.TerminalExit{Signal: status.Signal().String()}
+			if signal := exitSignal(exitErr); signal != "" {
+				return acp.TerminalExit{Signal: signal}
 			}
 		}
 	}
-	_ = cmd
 	return acp.TerminalExit{ExitCode: &code}
 }
 

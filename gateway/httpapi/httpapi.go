@@ -222,7 +222,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		if ev.Seq != nil {
 			last = *ev.Seq
 		}
-		if err := writeSSE(w, ev); err != nil {
+		if writeErr := writeSSE(w, ev); writeErr != nil {
 			return
 		}
 	}
@@ -444,8 +444,8 @@ func writeSSE(w io.Writer, ev protocol.Event) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "event: %s\n", ev.Type); err != nil {
-		return err
+	if _, writeErr := fmt.Fprintf(w, "event: %s\n", ev.Type); writeErr != nil {
+		return writeErr
 	}
 	_, err = fmt.Fprintf(w, "data: %s\n\n", data)
 	return err

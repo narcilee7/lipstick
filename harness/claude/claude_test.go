@@ -188,6 +188,60 @@ func TestRun(t *testing.T) {
 	}
 }
 
+type immediateCLI struct {
+	rt *runtime
+}
+
+func (c *immediateCLI) Write(p []byte) (int, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(p, &head); err != nil {
+		return 0, err
+	}
+	if head.Type == "user" {
+		for _, raw := range []json.RawMessage{
+			[]byte(`{"type":"system","subtype":"init","session_id":"fast","model":"m"}`),
+			[]byte(`{"type":"result","subtype":"success","session_id":"fast","usage":{}}`),
+		} {
+			for _, ev := range convert(raw, c.rt.captureSessionID, c.rt.version, c.rt.caps, nil) {
+				c.rt.bus.Publish(ev)
+			}
+		}
+		close(c.rt.exited)
+	}
+	return len(p), nil
+}
+
+func TestRunSubscribesBeforeImmediateResponse(t *testing.T) {
+	rt := newRuntime(Options{Path: "claude"}, "/work")
+	rt.enc = transport.NewEncoder(&immediateCLI{rt: rt})
+	sess := &session{rt: rt}
+
+	run, err := sess.Run(context.Background(), protocol.Input{Messages: []protocol.Message{{
+		Role:    "user",
+		Content: []protocol.Block{{Type: protocol.BlockText, Text: "hello"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initialized, completed bool
+	for ev := range run.Events() {
+		switch ev.Type {
+		case protocol.EventSystemInit:
+			initialized = true
+		case protocol.EventTurnCompleted:
+			completed = true
+		}
+	}
+	if _, err := run.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !initialized || !completed {
+		t.Fatalf("immediate response events lost: initialized=%v completed=%v", initialized, completed)
+	}
+}
+
 func TestInterrupt(t *testing.T) {
 	cli := newFakeCLI(t)
 	rt := newTestRuntime(cli)

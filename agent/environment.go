@@ -125,9 +125,6 @@ func (e Environment) Validate() error {
 			return fmt.Errorf("environment %q: mcp needs a command or endpoint", e.Name)
 		}
 	case EnvComputer:
-		if e.Computer == nil {
-			e.Computer = &ComputerEnvironment{}
-		}
 	default:
 		return fmt.Errorf("environment %q: unknown kind %q (want browser, ssh, mcp or computer)", e.Name, e.Kind)
 	}

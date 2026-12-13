@@ -17,7 +17,7 @@
 //
 // What this is not:
 //
-//   - a defence against an agent that transforms the value first. base64 of a
+//   - a defense against an agent that transforms the value first. base64 of a
 //     token is unreadable to a value match (that was measured, not assumed).
 //     A log redacted this way is safe against accidents, not against a hostile
 //     model — the sandbox and the policy engine are the answer to that.
@@ -87,7 +87,7 @@ func New() *Redactor {
 	}
 }
 
-// Add registers a value to remove, labelled with the secret's name. Values
+// Add registers a value to remove, labeled with the secret's name. Values
 // shorter than a plausible token are ignored rather than redacted.
 //
 // The base64 form is registered too: `printenv TOKEN | base64` is one shell

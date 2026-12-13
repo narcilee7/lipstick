@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -312,5 +313,34 @@ func TestUsageIsEmittedOnlyWhenReported(t *testing.T) {
 		if _, ok := convertEvent([]byte(frame)); ok {
 			t.Fatalf("mapped a frame with no reported usage: %s", frame)
 		}
+	}
+}
+
+func TestOnExitIsConcurrentAndIdempotent(t *testing.T) {
+	rt := newRuntime()
+	pending := make(chan response, 1)
+	rt.pending["lip-pending"] = pending
+
+	const callers = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			<-start
+			rt.onExit(nil)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	select {
+	case <-rt.exited:
+	default:
+		t.Fatal("exit channel is still open")
+	}
+	if resp := <-pending; resp.Error != io.EOF.Error() {
+		t.Fatalf("pending response error = %q, want %q", resp.Error, io.EOF)
 	}
 }

@@ -110,7 +110,7 @@ func (p *Proxy) handle(c net.Conn) {
 		return
 	}
 	req.Close = true
-	if err := req.Write(upstream); err != nil {
+	if writeErr := req.Write(upstream); writeErr != nil {
 		return
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(upstream), req)

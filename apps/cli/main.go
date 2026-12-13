@@ -13,8 +13,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// version is injected at build time with -ldflags "-X main.version=...".
-var version = "dev"
+// Build metadata is injected with -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
@@ -30,6 +34,7 @@ func newRootCmd() *cobra.Command {
 		Use:           "lipstick",
 		Short:         "Compose intelligence. Run it anywhere.",
 		Long:          "lipstick is the composable agent framework: any harness, any environment, any interface.",
+		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -40,10 +45,10 @@ func newRootCmd() *cobra.Command {
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "Print the lipstick version",
+		Short: "Print version and build metadata",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			fmt.Fprintln(cmd.OutOrStdout(), version)
+			fmt.Fprintf(cmd.OutOrStdout(), "lipstick %s\ncommit: %s\nbuilt: %s\n", version, commit, date)
 			return nil
 		},
 	}

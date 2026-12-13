@@ -109,9 +109,9 @@ func newStatePruneCmd() *cobra.Command {
 			defer func() { _ = db.Close() }()
 
 			if dryRun {
-				sessions, err := db.Store().Sessions().List(cmd.Context())
-				if err != nil {
-					return err
+				sessions, listErr := db.Store().Sessions().List(cmd.Context())
+				if listErr != nil {
+					return listErr
 				}
 				would := ret.Preview(sessions, time.Now())
 				fmt.Fprintf(cmd.OutOrStdout(), "would remove %d of %d sessions\n", would, len(sessions))

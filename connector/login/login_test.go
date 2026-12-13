@@ -325,8 +325,6 @@ func (p *lazyPaste) Read(b []byte) (int, error) {
 	return p.data.Read(b)
 }
 
-func authURLFunc(get func() string) func() string { return get }
-
 func TestDiscoverRejectsAHostWithoutMetadata(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()

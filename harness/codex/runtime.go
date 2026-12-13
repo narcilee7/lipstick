@@ -321,7 +321,7 @@ func decisionToWire(d protocol.ApprovalDecision, params json.RawMessage) any {
 		if len(p.Network) > 0 && string(p.Network) != "null" {
 			return map[string]any{
 				"applyNetworkPolicyAmendment": map[string]any{
-					"network_policy_amendment": json.RawMessage(p.Network),
+					"network_policy_amendment": p.Network,
 				},
 			}
 		}

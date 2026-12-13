@@ -27,17 +27,18 @@ type runtime struct {
 	version string
 	model   string
 
-	caps    harness.CapabilitySet
-	enc     *transport.Encoder
-	encMu   sync.Mutex
-	bus     *eventbus.Bus
-	mu      sync.Mutex
-	pending map[string]chan response
-	stash   map[string]response // responses arriving before their pending registration
-	nextID  atomic.Int64
-	exited  chan struct{}
-	exitErr error
-	closeFn func() // e.g. close the child process stdin for orderly shutdown
+	caps     harness.CapabilitySet
+	enc      *transport.Encoder
+	encMu    sync.Mutex
+	bus      *eventbus.Bus
+	mu       sync.Mutex
+	pending  map[string]chan response
+	stash    map[string]response // responses arriving before their pending registration
+	nextID   atomic.Int64
+	exited   chan struct{}
+	exitOnce sync.Once
+	exitErr  error
+	closeFn  func() // e.g. close the child process stdin for orderly shutdown
 }
 
 func newRuntime() *runtime {
@@ -183,20 +184,20 @@ func (r *runtime) readLoop(stdout io.Reader) {
 }
 
 func (r *runtime) onExit(err error) {
-	select {
-	case <-r.exited:
-		return
-	default:
-	}
-	r.exitErr = err
-	r.mu.Lock()
-	for key, ch := range r.pending {
-		ch <- response{Type: "response", Success: false, Error: err.Error()}
-		delete(r.pending, key)
-	}
-	r.mu.Unlock()
-	r.bus.CloseAll()
-	close(r.exited)
+	r.exitOnce.Do(func() {
+		if err == nil {
+			err = io.EOF
+		}
+		r.exitErr = err
+		r.mu.Lock()
+		for key, ch := range r.pending {
+			ch <- response{Type: "response", Success: false, Error: err.Error()}
+			delete(r.pending, key)
+		}
+		r.mu.Unlock()
+		r.bus.CloseAll()
+		close(r.exited)
+	})
 }
 
 func piError(resp response) error {

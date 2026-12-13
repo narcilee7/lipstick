@@ -52,7 +52,7 @@ func doctorReport(agentDir, stateDir string) (string, error) {
 	case "", "fake":
 		fmt.Fprintf(&b, "harness: ok (%s)\n", def.Harness)
 	default:
-		if _, err := exec.LookPath(def.Harness); err != nil {
+		if _, lookupErr := exec.LookPath(def.Harness); lookupErr != nil {
 			fmt.Fprintf(&b, "harness: fail (%s is not on PATH)\n", def.Harness)
 			failed = true
 		} else {

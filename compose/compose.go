@@ -197,7 +197,12 @@ func Prepare(opts Options) (*Prepared, error) {
 			return nil, fmt.Errorf("remote placement: mcp listener: %w", lerr)
 		}
 		mcpln = ln
-		mcpPort = ln.Addr().(*net.TCPAddr).Port
+		addr, ok := ln.Addr().(*net.TCPAddr)
+		if !ok {
+			_ = ln.Close()
+			return nil, fmt.Errorf("remote placement: mcp listener has non-TCP address %T", ln.Addr())
+		}
+		mcpPort = addr.Port
 		mcpToken = randomToken()
 		url := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
 		mcpServers = []binder.MCPServer{{

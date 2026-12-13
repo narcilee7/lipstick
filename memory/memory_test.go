@@ -32,7 +32,6 @@ var (
 	// Tests that let the store use "now" get today's file.
 	todayRel, todayQuarantine = memory.DatedPaths(time.Now())
 	yesterdayRel, _           = memory.DatedPaths(fixedTime().AddDate(0, 0, -1))
-	todayName                 = filepath.Base(todayRel)
 )
 
 func openStore(t *testing.T, opts ...memory.Option) *memory.Store {

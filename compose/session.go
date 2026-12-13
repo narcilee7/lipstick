@@ -69,8 +69,8 @@ func resolveSessionID(requested string) (string, error) {
 }
 
 func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err error) {
-	if err := os.MkdirAll(p.Workspace, 0o755); err != nil {
-		return nil, fmt.Errorf("create workspace: %w", err)
+	if mkdirErr := os.MkdirAll(p.Workspace, 0o755); mkdirErr != nil {
+		return nil, fmt.Errorf("create workspace: %w", mkdirErr)
 	}
 
 	setup, err := resolveSandbox(ctx, p.Def, p.Workspace, p.Harness)
@@ -202,9 +202,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		cfg.EventLog = opts.EventLog
 		eventLog = opts.EventLog
 	case !opts.NoPersist:
-		db, err := sqlite.Open(state.DBPath(p.StateDir))
-		if err != nil {
-			return nil, err
+		db, openErr := sqlite.Open(state.DBPath(p.StateDir))
+		if openErr != nil {
+			return nil, openErr
 		}
 		cfg.Store = db.Store()
 		cfg.EventLog = db.EventLog()

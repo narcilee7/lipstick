@@ -9,5 +9,5 @@ modelgw-bin
 *.out
 coverage.out
 
-# Model gateway is a separate module; its binary lives here when built.
+# GoReleaser packages every platform into dist/.
 /dist/

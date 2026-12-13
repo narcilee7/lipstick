@@ -235,7 +235,7 @@ func canonicalToolName(name string) string {
 // toolResultText is what a person and a model would read: the string form when
 // the content is a plain string, the text blocks when it is a block array.
 //
-// The previous version marshalled the content back to JSON, so a stable log
+// The previous version marshaled the content back to JSON, so a stable log
 // line read `"       4 /tmp/x"` — quotes included, which is exactly the kind of
 // thing that makes a replay feel like a debug dump.
 func toolResultText(content json.RawMessage) string {

@@ -122,7 +122,7 @@ func TestTerminateStopsTheWholeGroup(t *testing.T) {
 }
 
 // On Linux the kernel kills the supervised child when lipstick itself is
-// SIGKILLed. This is the only defence against `kill -9` of the parent: no
+// SIGKILLed. This is the only defense against `kill -9` of the parent: no
 // defer, no handler, no cleanup code runs.
 func TestHardKilledParentTakesItsChildWithIt(t *testing.T) {
 	if runtime.GOOS != "linux" {

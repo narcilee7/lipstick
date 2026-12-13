@@ -100,7 +100,8 @@ func EngineVersionTimeout(ctx context.Context, binary string, timeout time.Durat
 
 	case <-ctx.Done():
 		_ = killGroup(cmd)
-		<-done // reap; the group kill has closed the pipes
+		waitErr := <-done // reap; the group kill has closed the pipes
+		_ = waitErr       // the context error below is the actionable one
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// Say which bound ran out: "signal: killed" sends the reader
 			// looking at the engine instead of at the clock.

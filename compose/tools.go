@@ -90,17 +90,17 @@ func startToolPlane(ctx context.Context, def agent.Definition, workspace, socket
 		if env.Info().Kind == environment.KindFilesystem {
 			spec.WorkDir = workspace
 		}
-		sess, err := env.Open(ctx, spec)
-		if err != nil {
+		sess, openErr := env.Open(ctx, spec)
+		if openErr != nil {
 			plane.envs = append(plane.envs, env)
-			return fail(fmt.Errorf("environment %s: %w", env.Info().Name, err))
+			return fail(fmt.Errorf("environment %s: %w", env.Info().Name, openErr))
 		}
 		plane.envs = append(plane.envs, env)
 		plane.sessions = append(plane.sessions, sess)
 
-		binding, err := environment.BindTools(ctx, sess, reg)
-		if err != nil {
-			return fail(fmt.Errorf("environment %s: bind tools: %w", env.Info().Name, err))
+		binding, bindErr := environment.BindTools(ctx, sess, reg)
+		if bindErr != nil {
+			return fail(fmt.Errorf("environment %s: bind tools: %w", env.Info().Name, bindErr))
 		}
 		plane.bindings = append(plane.bindings, binding)
 		plane.names = append(plane.names, binding.Tools()...)
