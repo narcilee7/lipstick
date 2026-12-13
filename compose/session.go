@@ -22,6 +22,7 @@ import (
 	"github.com/lipstick-dev/lipstick/host"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
 	"github.com/lipstick-dev/lipstick/state"
@@ -132,10 +133,18 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	// An OAuth document in the store refreshes before the value is injected.
 	// A plain string is returned unchanged.
 	secrets = credential.WithOAuth(secrets, nil)
-	agentEnv, err := credential.ResolveMap(ctx, p.Def.Env, secrets)
+	// The redaction policy, created before anything resolves a secret: it holds
+	// the values this run must never write down. A shared one (the daemon) also
+	// covers the gateway's audit trail.
+	red := opts.Redactor
+	if red == nil {
+		red = redact.New()
+	}
+	agentEnv, agentSecrets, err := credential.ResolveTracked(ctx, p.Def.Env, secrets)
 	if err != nil {
 		return nil, fmt.Errorf("agent env: %w", err)
 	}
+	registerSecrets(red, agentSecrets)
 
 	memStore := opts.Memory
 	if memStore == nil {
@@ -160,6 +169,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	cfg := host.Config{
 		Provider:        provider,
+		Redactor:        red,
 		Approvals:       broker,
 		AgentInstanceID: p.Def.Name,
 		WorkDir:         p.Workspace,
@@ -216,7 +226,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	pub := &eventPublisher{}
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, planeTransport{
+	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, red, planeTransport{
 		HTTPListener: p.MCPListener,
 		Token:        p.MCPToken,
 	}, connectorGuard(p.Def, broker, pub, sessionID), delegateConfig{

@@ -21,6 +21,7 @@ import (
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/filesystem"
 	"github.com/lipstick-dev/lipstick/gateway/mcp"
+	"github.com/lipstick-dev/lipstick/redact"
 )
 
 type toolPlane struct {
@@ -47,13 +48,13 @@ type planeTransport struct {
 	Token        string
 }
 
-func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, transport planeTransport, guard capability.Guard, extras ...delegateConfig) (*toolPlane, error) {
+func startToolPlane(ctx context.Context, def agent.Definition, workspace, socketPath, version string, secrets credential.Store, red *redact.Redactor, transport planeTransport, guard capability.Guard, extras ...delegateConfig) (*toolPlane, error) {
 	built := []environment.Environment{filesystem.New(filesystem.Options{
 		Name:       "workspace",
 		Root:       workspace,
 		ToolPrefix: "ws",
 	})}
-	declared, err := buildEnvironments(def, secrets)
+	declared, err := buildEnvironments(def, secrets, red)
 	if err != nil {
 		return nil, err
 	}

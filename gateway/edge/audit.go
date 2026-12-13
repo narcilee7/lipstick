@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 
@@ -56,21 +57,47 @@ func MultiAuditor(auditors ...Auditor) Auditor {
 //
 // The audit session is its own stream so that replaying an agent session never
 // replays governance records, and vice versa.
-func NewEventLogAuditor(log storage.EventLog, sessionID string) Auditor {
-	return AuditorFunc(func(ctx context.Context, e AuditEntry) {
-		_, _ = log.Append(ctx, sessionID, protocol.Event{
-			SessionID: sessionID,
-			Type:      protocol.EventAudit,
-			Payload: protocol.AuditPayload{
-				Kind:      e.Kind,
-				Principal: e.Principal,
-				Channel:   e.Channel,
-				Surface:   e.Surface,
-				Outcome:   e.Outcome,
-				Detail:    e.Detail,
-			},
-		})
-	})
+// AuditorOption adjusts an auditor.
+type AuditorOption func(*eventLogAuditor)
+
+// WithRedactor removes known secret values from audit entries before they are
+// written. An inbound chat message is exactly where a person pastes a password,
+// and the audit trail is the last place it should sit in plaintext.
+func WithRedactor(r *redact.Redactor) AuditorOption {
+	return func(a *eventLogAuditor) { a.redactor = r }
+}
+
+type eventLogAuditor struct {
+	log       storage.EventLog
+	sessionID string
+	redactor  *redact.Redactor
+}
+
+func NewEventLogAuditor(log storage.EventLog, sessionID string, opts ...AuditorOption) Auditor {
+	a := &eventLogAuditor{log: log, sessionID: sessionID}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
+}
+
+func (a *eventLogAuditor) Record(ctx context.Context, e AuditEntry) {
+	ev := protocol.Event{
+		SessionID: a.sessionID,
+		Type:      protocol.EventAudit,
+		Payload: protocol.AuditPayload{
+			Kind:      e.Kind,
+			Principal: e.Principal,
+			Channel:   e.Channel,
+			Surface:   e.Surface,
+			Outcome:   e.Outcome,
+			Detail:    e.Detail,
+		},
+	}
+	if a.redactor != nil {
+		ev = a.redactor.Event(ev)
+	}
+	_, _ = a.log.Append(ctx, a.sessionID, ev)
 }
 
 // audit records if an auditor is configured.

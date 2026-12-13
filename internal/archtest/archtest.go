@@ -42,6 +42,7 @@ var corePackages = map[string]bool{
 	"harness":             true,
 	"channel":             true,
 	"assembly":            true,
+	"redact":              true,
 	// storage/sqlite is a *backend*: it may use its driver (GORM, goose).
 	// The rule is about contracts, not implementations.
 }

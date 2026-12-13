@@ -19,6 +19,7 @@ lipstick 的架构决策记录。状态为 `accepted` 的决策对架构文档�
 | [0001](./0001-storage-interface.md) | 存储层按端口抽象，SQLite 仅为本地默认实现 | accepted；`RegistryStore` 单接口部分由 0007 替代 |
 | [0007](./0007-storage-v2.md) | 存储 v2：端口按聚合拆分、DTO 与域分离、显式事务、生成式查询 | accepted |
 | [0043](./0043-event-retention.md) | 事件保留：窗口决定删除，VACUUM 是独立一步 | accepted |
+| [0044](./0044-redaction.md) | 遮蔽：已知值 + 形状兜底，挡事故不挡对抗 | accepted |
 | [0018](./0018-session-resume.md) | 跨重启会话续接：持久化 driver handle | accepted |
 | [0030](./0030-credentials-and-apiversion.md) | 凭证引用与定义版本：secret 不进 digest | accepted |
 | [0032](./0032-keyring-backend.md) | 凭证后端：OS keyring 与文件后端同端口 | accepted |

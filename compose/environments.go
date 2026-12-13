@@ -20,9 +20,10 @@ import (
 	"github.com/lipstick-dev/lipstick/environment/browser"
 	"github.com/lipstick-dev/lipstick/environment/ssh"
 	"github.com/lipstick-dev/lipstick/environment/toolsource"
+	"github.com/lipstick-dev/lipstick/redact"
 )
 
-func buildEnvironments(def agent.Definition, secrets credential.Store) ([]environment.Environment, error) {
+func buildEnvironments(def agent.Definition, secrets credential.Store, red *redact.Redactor) ([]environment.Environment, error) {
 	out := make([]environment.Environment, 0, len(def.Environments))
 	for _, decl := range def.Environments {
 		name := decl.EffectiveName()
@@ -62,11 +63,12 @@ func buildEnvironments(def agent.Definition, secrets credential.Store) ([]enviro
 			}))
 
 		case agent.EnvMCP:
-			mcpEnv, err := credential.ResolveMap(context.Background(), decl.MCP.Env, secrets)
+			mcpEnv, envSecrets, err := credential.ResolveTracked(context.Background(), decl.MCP.Env, secrets)
 			if err != nil {
 				return nil, fmt.Errorf("environment %q: %w", name, err)
 			}
-			headers, headersFunc, err := mcpHeaders(name, decl.MCP, secrets, "check the credential this environment references")
+			registerSecrets(red, envSecrets)
+			headers, headersFunc, err := mcpHeaders(name, decl.MCP, secrets, red, "check the credential this environment references")
 			if err != nil {
 				return nil, fmt.Errorf("environment %q: %w", name, err)
 			}
@@ -89,7 +91,7 @@ func buildEnvironments(def agent.Definition, secrets credential.Store) ([]enviro
 			return nil, fmt.Errorf("environment %q: unknown kind %q", name, decl.Kind)
 		}
 	}
-	connected, err := buildConnectors(def, secrets)
+	connected, err := buildConnectors(def, secrets, red)
 	if err != nil {
 		return nil, err
 	}

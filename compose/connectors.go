@@ -23,6 +23,7 @@ import (
 	"github.com/lipstick-dev/lipstick/host"
 	"github.com/lipstick-dev/lipstick/policy"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 )
 
 // eventPublisher is filled in once the host exists. The tool plane is started
@@ -62,7 +63,7 @@ func (p *eventPublisher) emit(ev protocol.Event) {
 // connector is revoked: the next session refuses to start rather than running
 // unsigned. Env and headers are expanded here, so the value reaches the server
 // and nowhere that gets written into the definition or the digest.
-func buildConnectors(def agent.Definition, secrets credential.Store) ([]environment.Environment, error) {
+func buildConnectors(def agent.Definition, secrets credential.Store, red *redact.Redactor) ([]environment.Environment, error) {
 	if len(def.Connectors) == 0 {
 		return nil, nil
 	}
@@ -85,11 +86,12 @@ func buildConnectors(def agent.Definition, secrets credential.Store) ([]environm
 		// stdio servers get one environment for the life of the process; http
 		// servers are asked for headers on every request, so a token that
 		// expires mid-session is renewed instead of failing the tool call.
-		env, err := credential.ResolveMap(context.Background(), cfg.Env, secrets)
+		env, envSecrets, err := credential.ResolveTracked(context.Background(), cfg.Env, secrets)
 		if err != nil {
 			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
 		}
-		headers, headersFunc, err := mcpHeaders(c.Name, &cfg, secrets, connectorRemedy(c))
+		registerSecrets(red, envSecrets)
+		headers, headersFunc, err := mcpHeaders(c.Name, &cfg, secrets, red, connectorRemedy(c))
 		if err != nil {
 			return nil, fmt.Errorf("connector %q: %w", c.Name, err)
 		}
@@ -118,28 +120,40 @@ func connectorRemedy(c agent.Connector) string {
 // with" and "the token now": an MCP connection that lives for hours outlives an
 // hour-long access token, and reconnecting would throw away the session to fix
 // something the credential store already knows how to fix.
-func mcpHeaders(name string, cfg *agent.MCPEnvironment, secrets credential.Store, remedy string) (map[string]string, func(context.Context) (map[string]string, error), error) {
+func mcpHeaders(name string, cfg *agent.MCPEnvironment, secrets credential.Store, red *redact.Redactor, remedy string) (map[string]string, func(context.Context) (map[string]string, error), error) {
 	if len(cfg.Headers) == 0 {
 		return nil, nil, nil
 	}
 	if transport := mcpTransport(cfg); transport != "http" {
 		// A spawned process reads its environment once; there is nothing to
 		// renew without restarting it.
-		headers, err := credential.ResolveMap(context.Background(), cfg.Headers, secrets)
+		headers, secretsFound, err := credential.ResolveTracked(context.Background(), cfg.Headers, secrets)
 		if err != nil {
 			return nil, nil, err
 		}
+		registerSecrets(red, secretsFound)
 		return headers, nil, nil
 	}
 	spec := make(map[string]string, len(cfg.Headers))
 	for k, v := range cfg.Headers {
 		spec[k] = v
 	}
+	// Register once here, not only inside the resolver: the value exists from
+	// the moment the session starts, and anything logged before the first
+	// request must already be covered.
+	if _, found, err := credential.ResolveTracked(context.Background(), spec, secrets); err != nil {
+		return nil, nil, err
+	} else {
+		registerSecrets(red, found)
+	}
 	return nil, func(ctx context.Context) (map[string]string, error) {
-		headers, err := credential.ResolveMap(ctx, spec, secrets)
+		headers, secretsFound, err := credential.ResolveTracked(ctx, spec, secrets)
 		if err != nil {
 			return nil, fmt.Errorf("credential for %s: %w — %s", name, err, remedy)
 		}
+		// A refreshed token is a new value, and the one it replaces is already
+		// in the log of some earlier session: register it as it arrives.
+		registerSecrets(red, secretsFound)
 		return headers, nil
 	}, nil
 }
@@ -154,6 +168,19 @@ func connectorEnvironment(c agent.Connector) (agent.MCPEnvironment, error) {
 		return agent.MCPEnvironment{}, fmt.Errorf("connector %q: no mcp server declared", c.Name)
 	}
 	return *c.MCP, nil
+}
+
+// registerSecrets teaches the redactor the values this run just handed out.
+//
+// It happens where the store is read, not at a call site that guesses: this is
+// the only moment the plaintext exists in this process.
+func registerSecrets(red *redact.Redactor, secrets []credential.Resolved) {
+	if red == nil {
+		return
+	}
+	for _, sec := range secrets {
+		red.Add(sec.Value, sec.Name)
+	}
 }
 
 // connectorGuard refuses connector tool calls the policy does not allow.

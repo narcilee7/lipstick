@@ -28,6 +28,7 @@ import (
 	"github.com/lipstick-dev/lipstick/gateway/edge"
 	"github.com/lipstick-dev/lipstick/gateway/httpapi"
 	"github.com/lipstick-dev/lipstick/memory"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/state"
 	"github.com/lipstick-dev/lipstick/storage"
 )
@@ -103,6 +104,13 @@ func Run(ctx context.Context, cfg Config) error {
 	base := cfg.Options
 	base.Registry = db.Store()
 	base.EventLog = db.EventLog()
+	// One redaction policy for the whole daemon: sessions register the secrets
+	// they resolve, the gateway's audit trail applies the same list. Two
+	// redactors would mean a token redacted in the conversation and printed in
+	// the audit entry about it.
+	if base.Redactor == nil {
+		base.Redactor = redact.New()
+	}
 
 	// Prepare once for the definition name and the loss report; sessions
 	// prepare again with their own ids.
@@ -173,6 +181,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Guard:           guard,
 		ApprovalTimeout: cfg.ApprovalTimeout,
 		Memory:          ownerMemory{store: memStore},
+		Redactor:        base.Redactor,
 		Phase:           phase,
 		Handoff:         inboxHandoff(stateDir, running),
 	})

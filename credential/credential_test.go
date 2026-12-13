@@ -97,3 +97,30 @@ func TestResolveAndMissingSecret(t *testing.T) {
 		t.Fatalf("nil store = %v", err)
 	}
 }
+
+// Redaction needs to know which resolved values were secrets. Asking the
+// resolver is more reliable than re-parsing the references at every call site.
+func TestResolveTrackedReportsSecretValues(t *testing.T) {
+	ctx := context.Background()
+	store, err := credential.OpenFile(filepath.Join(t.TempDir(), "credentials.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(ctx, "notion", "tok-abcdef123456"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, secrets, err := credential.ResolveTracked(ctx, map[string]string{
+		"NOTION_TOKEN": "${secret:notion}",
+		"REGION":       "eu-west-1",
+	}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["NOTION_TOKEN"] != "tok-abcdef123456" || got["REGION"] != "eu-west-1" {
+		t.Fatalf("resolved = %v", got)
+	}
+	if len(secrets) != 1 || secrets[0].Name != "notion" || secrets[0].Value != "tok-abcdef123456" {
+		t.Fatalf("secrets = %+v, want exactly the one that came from the store", secrets)
+	}
+}

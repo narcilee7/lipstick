@@ -16,6 +16,7 @@ import (
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/host"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 )
 
 func githubDef(mode agent.ApprovalsMode, allow []string) agent.Definition {
@@ -46,7 +47,7 @@ func TestConnectorSecretReachesTheServerAndRevokeClosesIt(t *testing.T) {
 	if err := store.Set(ctx, "github", "tok-1"); err != nil {
 		t.Fatal(err)
 	}
-	envs, err := buildConnectors(githubDef(agent.ApprovalsAsk, nil), store)
+	envs, err := buildConnectors(githubDef(agent.ApprovalsAsk, nil), store, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestConnectorSecretReachesTheServerAndRevokeClosesIt(t *testing.T) {
 	if err := store.Delete(ctx, "github"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildConnectors(githubDef(agent.ApprovalsAsk, nil), store); err == nil {
+	if _, err := buildConnectors(githubDef(agent.ApprovalsAsk, nil), store, redact.New()); err == nil {
 		t.Fatal("revoked secret still signed the connector in")
 	}
 }
@@ -141,7 +142,7 @@ func TestPresetConnectorBindsAnHTTPToolSource(t *testing.T) {
 			Secret: "github",
 		}},
 	}
-	envs, err := buildConnectors(def, store)
+	envs, err := buildConnectors(def, store, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestPresetConnectorBindsAnHTTPToolSource(t *testing.T) {
 	if err := store.Delete(ctx, "github"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildConnectors(def, store); err == nil {
+	if _, err := buildConnectors(def, store, redact.New()); err == nil {
 		t.Fatal("revoked secret still signed the preset connector in")
 	}
 }
@@ -227,7 +228,7 @@ func TestHTTPConnectorResolvesItsTokenPerRequest(t *testing.T) {
 		Harness:    "fake",
 		Connectors: []agent.Connector{{Name: "notion", Type: "notion", Secret: "notion"}},
 	}
-	envs, err := buildConnectors(def, store)
+	envs, err := buildConnectors(def, store, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +286,7 @@ func TestHTTPConnectorErrorNamesTheRemedy(t *testing.T) {
 		Harness:    "fake",
 		Connectors: []agent.Connector{{Name: "notion", Type: "notion", Secret: "notion"}},
 	}
-	envs, err := buildConnectors(def, store)
+	envs, err := buildConnectors(def, store, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +324,7 @@ func TestStdioConnectorResolvesHeadersAtBindTime(t *testing.T) {
 		Harness:    "fake",
 		Connectors: []agent.Connector{{Name: "brave-search", Type: "brave-search", Secret: "brave"}},
 	}
-	envs, err := buildConnectors(def, store)
+	envs, err := buildConnectors(def, store, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +403,7 @@ func TestHTTPConnectorRenewsTwiceInsideOneSession(t *testing.T) {
 		Harness:    "fake",
 		Connectors: []agent.Connector{{Name: "notion", Type: "notion", Secret: "notion"}},
 	}
-	envs, err := buildConnectors(def, refreshing)
+	envs, err := buildConnectors(def, refreshing, redact.New())
 	if err != nil {
 		t.Fatalf("expired credential should refresh rather than refuse the session: %v", err)
 	}

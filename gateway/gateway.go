@@ -28,6 +28,7 @@ import (
 	"github.com/lipstick-dev/lipstick/channel"
 	"github.com/lipstick-dev/lipstick/gateway/edge"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 
@@ -96,6 +97,9 @@ type Config struct {
 	Auditor edge.Auditor
 	// Events is the durable event log.
 	Events storage.EventLog
+	// Redactor removes known secret values from audit entries before they are
+	// persisted. Nil means audit detail is stored as-is.
+	Redactor *redact.Redactor
 	// Outbox holds messages for channels that cannot push. Nil installs a
 	// MemoryOutbox.
 	Outbox Outbox
@@ -154,7 +158,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Outbox = NewMemoryOutbox(0)
 	}
 	if cfg.Auditor == nil && cfg.Events != nil {
-		cfg.Auditor = edge.NewEventLogAuditor(cfg.Events, "gateway")
+		cfg.Auditor = edge.NewEventLogAuditor(cfg.Events, "gateway", edge.WithRedactor(cfg.Redactor))
 	}
 	if cfg.Router == nil {
 		cfg.Router = NewRouter(cfg.Registry, WithClock(cfg.Now), WithModelResolver(cfg.Models))
