@@ -99,6 +99,21 @@ func (l *EventLog) Read(ctx context.Context, sessionID string, from int64, limit
 }
 
 // Latest implements storage.EventLog.
+// DeleteSession implements storage.EventLog. Deleting the rows is enough for
+// the sequence to restart: the next append derives it from MAX(seq) over what
+// remains.
+func (l *EventLog) DeleteSession(ctx context.Context, sessionID string) (int, error) {
+	res, err := l.db.ExecContext(ctx, `DELETE FROM events WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: delete session events: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: delete session events: %w", err)
+	}
+	return int(n), nil
+}
+
 func (l *EventLog) Latest(ctx context.Context, sessionID string) (int64, error) {
 	var latest sql.NullInt64
 	row := l.db.QueryRowContext(ctx, `SELECT MAX(seq) FROM events WHERE session_id = ?`, sessionID)

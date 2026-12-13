@@ -312,3 +312,116 @@ func TestEnvironmentPlacementIsValidated(t *testing.T) {
 		t.Fatalf("environment = %+v", def.Environments[0])
 	}
 }
+
+func TestConnectorIsIdentityAndInjection(t *testing.T) {
+	body := `
+name: a
+harness: pi
+connectors:
+  - name: github
+    secret: github
+    mcp:
+      command: ["github-mcp"]
+      env:
+        GITHUB_TOKEN: ${secret:github}
+`
+	def, err := agentfile.Load(writeDef(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Connectors[0].Name != "github" || def.Connectors[0].Secret != "github" {
+		t.Fatalf("connector = %+v", def.Connectors[0])
+	}
+	swapped := strings.ReplaceAll(body, "secret: github", "secret: lab")
+	swapped = strings.ReplaceAll(swapped, "${secret:github}", "${secret:lab}")
+	other, err := agentfile.Load(writeDef(t, swapped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == other.Digest() {
+		t.Fatal("digest ignored which secret the connector is signed in with")
+	}
+
+	for _, bad := range []string{
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, secret: github, mcp: {command: [x]}}\n",
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, secret: ${secret:github}, mcp: {command: [x], env: {T: ${secret:github}}}}\n",
+		"name: a\nharness: pi\nconnectors:\n  - {name: git__hub, secret: github, mcp: {command: [x], env: {T: ${secret:github}}}}\n",
+		"name: a\nharness: pi\nenvironments:\n  - {kind: mcp, name: github, mcp: {command: [x]}}\nconnectors:\n  - {name: github, secret: github, mcp: {command: [y], env: {T: ${secret:github}}}}\n",
+	} {
+		if _, err := agentfile.Load(writeDef(t, bad)); err == nil {
+			t.Fatalf("accepted invalid connector:\n%s", bad)
+		}
+	}
+}
+
+func TestBudgetIsACeiling(t *testing.T) {
+	def, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nbudget:\n  session_tokens: 100\n  daily_tokens: 1000\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Budget == nil || def.Budget.SessionTokens != 100 || def.Budget.DailyTokens != 1000 {
+		t.Fatalf("budget = %+v", def.Budget)
+	}
+	plain, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == plain.Digest() {
+		t.Fatal("digest ignored the budget")
+	}
+	if _, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nbudget:\n  session_tokens: -1\n")); err == nil {
+		t.Fatal("a negative budget was accepted")
+	}
+}
+
+// A preset connector says "this known system" and an explicit mcp block says
+// "this server". Declaring both is a definition that cannot be answered, so it
+// fails at load with the reason (ADR-0040).
+func TestConnectorPresetAndExplicitMCPAreExclusive(t *testing.T) {
+	def, err := agentfile.Load(writeDef(t, `
+name: a
+harness: pi
+connectors:
+  - name: github
+    type: github
+    secret: github
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Connectors[0].Type != "github" || def.Connectors[0].MCP != nil {
+		t.Fatalf("connector = %+v", def.Connectors[0])
+	}
+
+	for _, bad := range []string{
+		// both forms
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: github, secret: github, mcp: {command: [x], env: {T: ${secret:github}}}}\n",
+		// unknown preset: fails at load, not at the first tool call
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: gihub, secret: github}\n",
+		// a type is a name, not a reference or a tool prefix
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: \"git__hub\", secret: github}\n",
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: \"${secret:x}\", secret: github}\n",
+		// the secret name is still what identifies the credential
+		"name: a\nharness: pi\nconnectors:\n  - {name: github, type: github}\n",
+	} {
+		if _, err := agentfile.Load(writeDef(t, bad)); err == nil {
+			t.Fatalf("accepted invalid connector:\n%s", bad)
+		}
+	}
+}
+
+// Swapping which secret a preset connector uses is a new identity; swapping the
+// value behind the name is not.
+func TestPresetConnectorDigestNamesTheSecret(t *testing.T) {
+	def, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nconnectors:\n  - {name: github, type: github, secret: work}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := agentfile.Load(writeDef(t, "name: a\nharness: pi\nconnectors:\n  - {name: github, type: github, secret: personal}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Digest() == other.Digest() {
+		t.Fatal("digest ignored which secret the preset connector is signed in with")
+	}
+}

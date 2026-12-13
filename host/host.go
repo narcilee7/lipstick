@@ -27,6 +27,7 @@ import (
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/internal/eventbus"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 
@@ -67,6 +68,10 @@ type Config struct {
 	// once, when the runtime starts; per-session enforcement is a driver-level
 	// (harness-internal) concern for engines that share one process.
 	Wrap harness.ProcessWrapper
+	// Redactor, when set, removes known secret values from every event before
+	// it is persisted and before it fans out. One policy, one place: a durable
+	// event and a live subscriber must not disagree about what was said.
+	Redactor *redact.Redactor
 	// Approvals, when set, is the broker shared by the driver's approval
 	// handler and Session.Resolve. Compose sets it so the policy engine and
 	// the surfaces answer through one instance; nil creates a private broker.
@@ -93,6 +98,13 @@ type Config struct {
 	// OnError observes background failures that cannot be returned to a
 	// caller (pump errors, a failed event-log append). Defaults to a no-op.
 	OnError func(error)
+	// SessionTokenLimit and DailyTokenLimit stop a run once cumulative
+	// input plus output tokens pass the ceiling. Zero leaves that ceiling
+	// off. AddDaily folds one charge into the UTC day's total and returns
+	// the new total; a daily ceiling with a nil adder is itself a stop.
+	SessionTokenLimit int
+	DailyTokenLimit   int
+	AddDaily          func(tokens int) (int, error)
 }
 
 // TurnRecorder observes completed turns. Implementations live outside host
@@ -439,10 +451,25 @@ func (h *Host) Close(ctx context.Context) error {
 	}
 }
 
+// Record persists and fans out one event produced outside a harness turn.
+// Connector binding and connector-tool decisions use it so the same bus the
+// terminal, TUI and IM already read also carries those consequences.
+func (h *Host) Record(ev protocol.Event) {
+	if h == nil {
+		return
+	}
+	h.publish(ev)
+}
+
 // publish persists (durable only) then fans out. Persistence failure is
 // reported but never suppresses the event: losing a subscriber's view is worse
 // than a gap in the log, and the log itself tells the story.
 func (h *Host) publish(ev protocol.Event) {
+	if h.cfg.Redactor != nil {
+		// Before the append and before the fan-out: the log and the terminal
+		// must show the same text, and it must be the redacted one.
+		ev = h.cfg.Redactor.Event(ev)
+	}
 	if ev.Type.Durable() && h.cfg.EventLog != nil && ev.SessionID != "" {
 		seq, err := h.cfg.EventLog.Append(context.Background(), ev.SessionID, ev)
 		if err != nil {

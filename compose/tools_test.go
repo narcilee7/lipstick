@@ -14,6 +14,7 @@ import (
 	"github.com/lipstick-dev/lipstick/agent"
 	"github.com/lipstick-dev/lipstick/environment"
 	"github.com/lipstick-dev/lipstick/environment/browser"
+	"github.com/lipstick-dev/lipstick/redact"
 )
 
 func tempSocket(t *testing.T) string {
@@ -34,7 +35,7 @@ func TestToolPlaneServesWorkspaceTools(t *testing.T) {
 	socket := tempSocket(t)
 
 	ctx := context.Background()
-	plane, err := startToolPlane(ctx, agent.Definition{}, workspace, socket, "test", nil, planeTransport{})
+	plane, err := startToolPlane(ctx, agent.Definition{}, workspace, socket, "test", nil, redact.New(), planeTransport{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestToolPlaneServesWorkspaceTools(t *testing.T) {
 func TestToolPlaneCloseRemovesSocket(t *testing.T) {
 	workspace := t.TempDir()
 	socket := tempSocket(t)
-	plane, err := startToolPlane(context.Background(), agent.Definition{}, workspace, socket, "test", nil, planeTransport{})
+	plane, err := startToolPlane(context.Background(), agent.Definition{}, workspace, socket, "test", nil, redact.New(), planeTransport{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestToolPlaneBindsDeclaredBrowser(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	plane, err := startToolPlane(ctx, def, workspace, socket, "test", nil, planeTransport{})
+	plane, err := startToolPlane(ctx, def, workspace, socket, "test", nil, redact.New(), planeTransport{}, nil)
 	if err != nil {
 		t.Skipf("browser unavailable: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestComputerPresetLaunchesPlaywrightMCP(t *testing.T) {
 	def := agent.Definition{Environments: []agent.Environment{{
 		Kind: agent.EnvComputer, Name: "computer",
 	}}}
-	envs, err := buildEnvironments(def, nil)
+	envs, err := buildEnvironments(def, nil, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestMCPEnvironmentPassesSource(t *testing.T) {
 			Env:     map[string]string{"TOKEN": "x"},
 		},
 	}}}
-	envs, err := buildEnvironments(def, nil)
+	envs, err := buildEnvironments(def, nil, redact.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestDuplicateToolPrefixIsRejected(t *testing.T) {
 	def := agent.Definition{Environments: []agent.Environment{{
 		Kind: agent.EnvBrowser, Name: "ws", Browser: &agent.BrowserEnvironment{},
 	}}}
-	if _, err := startToolPlane(context.Background(), def, t.TempDir(), tempSocket(t), "test", nil, planeTransport{}); err == nil {
+	if _, err := startToolPlane(context.Background(), def, t.TempDir(), tempSocket(t), "test", nil, redact.New(), planeTransport{}, nil); err == nil {
 		t.Fatal("an environment colliding with the workspace prefix was accepted")
 	}
 }

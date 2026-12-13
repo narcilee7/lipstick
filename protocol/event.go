@@ -159,6 +159,11 @@ const (
 	SessionBound   SessionStateKind = "bound"
 	SessionRebound SessionStateKind = "rebound"
 	SessionSettled SessionStateKind = "settled"
+	// SessionAborted records that a turn was stopped on purpose (Ctrl-C,
+	// SIGTERM) rather than finishing or failing. Without it a killed turn is
+	// indistinguishable from a turn that is still running, which is exactly the
+	// question an operator has after one.
+	SessionAborted SessionStateKind = "aborted"
 )
 
 type SessionStatePayload struct {

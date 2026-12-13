@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/lipstick-dev/lipstick/sandbox"
+	"github.com/lipstick-dev/lipstick/sandbox/egress"
 )
 
 // Platform constraint: macOS Seatbelt's (remote tcp ...) filter accepts only
@@ -58,18 +59,39 @@ func (p *seatbeltPlatform) info() sandbox.BackendInfo {
 }
 
 func (p *seatbeltPlatform) wrap(policy sandbox.Policy, workDir string, cmd sandbox.Command) (*sandbox.Wrapped, error) {
+	cleanup := func() {}
+	env := append([]string{}, cmd.Env...)
+	if policy.Network == sandbox.NetworkAllowlist && !egress.LoopbackOnly(policy.Allowlist) {
+		proxy, err := egress.Start("127.0.0.1:0", policy.Allowlist)
+		if err != nil {
+			return nil, err
+		}
+		cleanup = func() { _ = proxy.Close() }
+		env = append(env, proxy.Env()...)
+		// Seatbelt can only name localhost. Loopback entries stay as they
+		// are; every other host is reached only through the proxy, and the
+		// profile allows that one port.
+		keep := make([]string, 0, len(policy.Allowlist)+1)
+		for _, entry := range policy.Allowlist {
+			if egress.LoopbackOnly([]string{entry}) {
+				keep = append(keep, entry)
+			}
+		}
+		policy.Allowlist = append(keep, "localhost:"+proxy.Port())
+	}
 	profile, err := BuildSeatbeltProfile(policy, workDir, !p.opts.NoTemp)
 	if err != nil {
+		cleanup()
 		return nil, err
 	}
 	args := append([]string{"-p", profile, "--", cmd.Path}, cmd.Args...)
 	out := exec.Command(p.binary, args...)
 	out.Dir = cmd.Dir
-	out.Env = cmd.Env
+	out.Env = env
 	out.Stdin = cmd.Stdin
 	out.Stdout = cmd.Stdout
 	out.Stderr = cmd.Stderr
-	return &sandbox.Wrapped{Cmd: out, Cleanup: func() {}}, nil
+	return &sandbox.Wrapped{Cmd: out, Cleanup: cleanup}, nil
 }
 
 // BuildSeatbeltProfile renders an SBPL profile for policy. workDir and paths

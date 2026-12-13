@@ -2,16 +2,38 @@ package claude
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/protocol"
 )
 
+// mcpPrefix is how Claude Code names a tool it reaches through an MCP server:
+// `mcp__<server>__<tool>`. Its own ingress reports the tools lipstick exposes,
+// so every workspace and connector tool arrives as
+// `mcp__lipstick__ws__fs_read` / `mcp__lipstick__github__create_issue`.
+const mcpPrefix = "mcp__"
+
+// ingressServer is lipstick's own MCP server name in the engine's config
+// (the name the resource binder writes). Tools from it are lipstick's tools,
+// not a third party's, and are named the way every other surface names them.
+const ingressServer = "lipstick"
+
 // convertMessage maps one stream-json SDK message onto canonical events.
-// Partial token deltas are not mapped (the CLI sends whole blocks unless
-// --include-partial-messages is set); conservative, refined against
-// recorded transcripts before conformance.
+//
+// Shapes come from a recorded run on 2.1.318, not from the SDK's typings alone:
+// the fields that matter here (tool_result carrying `is_error`, the
+// `mcp__server__tool` tool naming, `thinking` blocks) are exactly the ones a
+// driver gets wrong by assuming.
 func convertMessage(raw json.RawMessage, captureSessionID func(string), version string, caps harness.CapabilitySet) []protocol.Event {
+	return convert(raw, captureSessionID, version, caps, nil)
+}
+
+// convert is convertMessage with the tool-name table the runtime keeps. A
+// tool_result frame carries only `tool_use_id`; without the table the durable
+// record says "tool_call completed" with no name, and a replay cannot say what
+// ran.
+func convert(raw json.RawMessage, captureSessionID func(string), version string, caps harness.CapabilitySet, names map[string]string) []protocol.Event {
 	var head struct {
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
@@ -42,15 +64,17 @@ func convertMessage(raw json.RawMessage, captureSessionID func(string), version 
 			},
 			Raw: raw,
 		}}
+
 	case "assistant":
 		var msg struct {
 			Message struct {
 				Content []struct {
-					Type  string          `json:"type"`
-					Text  string          `json:"text"`
-					ID    string          `json:"id"`
-					Name  string          `json:"name"`
-					Input json.RawMessage `json:"input"`
+					Type     string          `json:"type"`
+					Text     string          `json:"text"`
+					Thinking string          `json:"thinking"`
+					ID       string          `json:"id"`
+					Name     string          `json:"name"`
+					Input    json.RawMessage `json:"input"`
 				} `json:"content"`
 			} `json:"message"`
 		}
@@ -66,12 +90,23 @@ func convertMessage(raw json.RawMessage, captureSessionID func(string), version 
 					Payload: protocol.TextDeltaPayload{Delta: b.Text},
 					Raw:     raw,
 				})
-			case "tool_use":
+			case "thinking":
 				out = append(out, protocol.Event{
-					Type: protocol.EventToolCall,
+					Type:    protocol.EventThoughtDelta,
+					Payload: protocol.TextDeltaPayload{Delta: b.Thinking},
+					Raw:     raw,
+				})
+			case "tool_use":
+				name := canonicalToolName(b.Name)
+				if names != nil && b.ID != "" {
+					names[b.ID] = name
+				}
+				out = append(out, protocol.Event{
+					Type:     protocol.EventToolCall,
+					CausedBy: b.ID,
 					Payload: protocol.ToolCallPayload{
 						ToolCallID: b.ID,
-						Name:       b.Name,
+						Name:       name,
 						Args:       b.Input,
 						Status:     protocol.ToolCallStarted,
 					},
@@ -80,14 +115,16 @@ func convertMessage(raw json.RawMessage, captureSessionID func(string), version 
 			}
 		}
 		return out
+
 	case "user":
 		// Tool results ride user-role messages in the SDK protocol.
 		var msg struct {
 			Message struct {
 				Content []struct {
-					Type      string `json:"type"`
-					ToolUseID string `json:"tool_use_id"`
-					Content   any    `json:"content"`
+					Type      string          `json:"type"`
+					ToolUseID string          `json:"tool_use_id"`
+					Content   json.RawMessage `json:"content"`
+					IsError   bool            `json:"is_error"`
 				} `json:"content"`
 			} `json:"message"`
 		}
@@ -99,18 +136,31 @@ func convertMessage(raw json.RawMessage, captureSessionID func(string), version 
 			if b.Type != "tool_result" {
 				continue
 			}
-			result, _ := json.Marshal(b.Content)
+			payload := protocol.ToolCallPayload{
+				ToolCallID: b.ToolUseID,
+				Status:     protocol.ToolCallCompleted,
+				Result:     toolResultText(b.Content),
+			}
+			if names != nil {
+				payload.Name = names[b.ToolUseID]
+				delete(names, b.ToolUseID)
+			}
+			if b.IsError {
+				// The engine already decided this failed; the record has to say
+				// so, or a replay shows a confident "completed".
+				payload.Status = protocol.ToolCallFailed
+				payload.Error = payload.Result
+				payload.Result = ""
+			}
 			out = append(out, protocol.Event{
-				Type: protocol.EventToolCall,
-				Payload: protocol.ToolCallPayload{
-					ToolCallID: b.ToolUseID,
-					Status:     protocol.ToolCallCompleted,
-					Result:     string(result),
-				},
-				Raw: raw,
+				Type:     protocol.EventToolCall,
+				CausedBy: b.ToolUseID,
+				Payload:  payload,
+				Raw:      raw,
 			})
 		}
 		return out
+
 	case "result":
 		var msg struct {
 			SessionID string `json:"session_id"`
@@ -149,7 +199,67 @@ func convertMessage(raw json.RawMessage, captureSessionID func(string), version 
 				Raw:     raw,
 			},
 		}
-	default:
-		return nil
 	}
+	return nil
+}
+
+// canonicalToolName turns the engine's MCP naming back into the name every
+// other surface uses.
+//
+//	Bash                                   → bash
+//	mcp__lipstick__ws__fs_read             → ws__fs_read
+//	mcp__lipstick__github__create_issue    → github__create_issue
+//	mcp__web-reader__webReader             → mcp__web-reader__webReader
+//
+// The last line is the important half: a server the user configured outside
+// lipstick keeps its namespaced name, because claiming it as ours would make
+// an approval rule look like it covers a tool it does not.
+func canonicalToolName(name string) string {
+	if !strings.HasPrefix(name, mcpPrefix) {
+		// Claude's builtin tools are capitalised ("Bash", "Read"); lipstick's
+		// policy and the other drivers use lower case.
+		switch name {
+		case "Bash":
+			return "bash"
+		}
+		return name
+	}
+	rest := strings.TrimPrefix(name, mcpPrefix)
+	server, tool, ok := strings.Cut(rest, "__")
+	if !ok || server != ingressServer {
+		return name
+	}
+	return tool
+}
+
+// toolResultText is what a person and a model would read: the string form when
+// the content is a plain string, the text blocks when it is a block array.
+//
+// The previous version marshaled the content back to JSON, so a stable log
+// line read `"       4 /tmp/x"` — quotes included, which is exactly the kind of
+// thing that makes a replay feel like a debug dump.
+func toolResultText(content json.RawMessage) string {
+	if len(content) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(content, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &blocks) == nil {
+		parts := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			if b.Text != "" {
+				parts = append(parts, b.Text)
+				continue
+			}
+			parts = append(parts, "["+b.Type+"]")
+		}
+		return strings.Join(parts, "\n")
+	}
+	return string(content)
 }

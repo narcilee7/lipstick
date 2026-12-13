@@ -71,6 +71,10 @@ type DreamResult struct {
 	Curated bool
 	Summary bool
 	Facts   int
+	// Notice is one line a person can be shown when this pass changed memory.
+	// It is the dreamer's summary when a new one was written; empty means the
+	// caller should use its own short default.
+	Notice string
 }
 
 // Dream runs one consolidation pass: read curated + recent daily logs, let the
@@ -227,6 +231,7 @@ func (s *Store) Dream(ctx context.Context, dreamer Dreamer, opts DreamOptions) (
 			summaryID = rec.ID
 			result.Summary = true
 			result.Changed = true
+			result.Notice = summaryText
 		}
 	}
 

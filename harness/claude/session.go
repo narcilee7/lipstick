@@ -25,10 +25,15 @@ func (s *session) Run(ctx context.Context, input protocol.Input) (harness.RunHan
 			"content": contentBlocks(input),
 		},
 	}
+	// Claude can answer immediately after the write. Subscribe first so a fast
+	// engine cannot publish system_init or the final result before this run is
+	// listening; the bus does not replay events to late subscribers.
+	h := runwatch.Start(s.rt.bus, s.rt.exited)
 	if err := s.rt.write(msg); err != nil {
+		h.Finish(harness.RunResult{}, err)
 		return nil, err
 	}
-	return runwatch.Start(s.rt.bus, s.rt.exited), nil
+	return h, nil
 }
 
 // Interrupt asks the CLI to stop the current turn; it resolves through the

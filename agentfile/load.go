@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/lipstick-dev/lipstick/agent"
+	"github.com/lipstick-dev/lipstick/connector"
 )
 
 // definitionFiles are the names looked up in a definition directory, in order.
@@ -52,6 +53,12 @@ func Load(dir string) (agent.Definition, error) {
 	}
 	def.Dir = filepath.Dir(path)
 	if err := def.Validate(); err != nil {
+		return agent.Definition{}, err
+	}
+	// Preset connectors are checked where the definition is read, so a typo in
+	// `type:` names the known types immediately instead of failing at the first
+	// tool call of a live session (ADR-0040).
+	if err := connector.ValidateDefinition(def); err != nil {
 		return agent.Definition{}, err
 	}
 	return def, nil

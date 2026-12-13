@@ -133,3 +133,65 @@ func RunEventLogSuite(t *testing.T, newLog func() storage.EventLog) {
 		}
 	})
 }
+
+// DeleteSession is what retention is built on, so it is asserted the same way
+// every other guarantee is: both backends, one suite. The interesting part is
+// not "the rows are gone" but "a deleted session looks new again", because that
+// is what lets a pruned id be reused without replay seeing ghosts.
+func RunEventLogDeleteSuite(t *testing.T, newLog func() storage.EventLog) {
+	t.Helper()
+	ctx := context.Background()
+
+	t.Run("delete removes every event of one session only", func(t *testing.T) {
+		log := newLog()
+		for i := 0; i < 3; i++ {
+			if _, err := log.Append(ctx, "keep", durable(protocol.EventToolCall)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := log.Append(ctx, "drop", durable(protocol.EventToolCall)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n, err := log.DeleteSession(ctx, "drop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 3 {
+			t.Fatalf("deleted %d events, want 3", n)
+		}
+		if got, err := log.Read(ctx, "drop", 0, 0); err != nil || len(got) != 0 {
+			t.Fatalf("deleted session still reads %d events (err %v)", len(got), err)
+		}
+		if got, err := log.Read(ctx, "keep", 0, 0); err != nil || len(got) != 3 {
+			t.Fatalf("other session lost events: %d (err %v)", len(got), err)
+		}
+	})
+
+	t.Run("a deleted session starts over", func(t *testing.T) {
+		log := newLog()
+		if _, err := log.Append(ctx, "s", durable(protocol.EventToolCall)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := log.DeleteSession(ctx, "s"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := log.Latest(ctx, "s"); err != nil || got != 0 {
+			t.Fatalf("Latest after delete = %d (err %v), want 0", got, err)
+		}
+		seq, err := log.Append(ctx, "s", durable(protocol.EventToolCall))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seq != 1 {
+			t.Fatalf("first append after delete = %d, want 1", seq)
+		}
+	})
+
+	t.Run("deleting an unknown session is not an error", func(t *testing.T) {
+		log := newLog()
+		n, err := log.DeleteSession(ctx, "never-existed")
+		if err != nil || n != 0 {
+			t.Fatalf("n=%d err=%v, want 0 and no error (retention retries are harmless)", n, err)
+		}
+	})
+}

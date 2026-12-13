@@ -16,6 +16,8 @@ import (
 	"github.com/lipstick-dev/lipstick/compose"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/state"
+	"github.com/lipstick-dev/lipstick/storage"
 )
 
 func definition(t *testing.T) string {
@@ -35,6 +37,23 @@ func write(t *testing.T, root, rel, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func textInbound(from, text string) channel.Inbound {
@@ -75,7 +94,7 @@ func TestServeAnswersInboundOnChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -120,7 +139,7 @@ func TestServeRejectsUnpairedIdentity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -202,7 +221,7 @@ func TestDreamingRunsOnInterval(t *testing.T) {
 
 	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
 	dreamer := &countingDreamer{}
-	var log bytes.Buffer
+	var log lockedBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- serve.Run(ctx, serve.Config{
@@ -225,6 +244,21 @@ func TestDreamingRunsOnInterval(t *testing.T) {
 	if dreamer.count() == 0 {
 		t.Fatalf("dream never ran; log:\n%s", log.String())
 	}
+	deadline = time.Now().Add(8 * time.Second)
+	var told bool
+	for !told && time.Now().Before(deadline) {
+		for _, out := range ch.Sent() {
+			if strings.Contains(out.Text(), "Memory consolidated") && out.To.User == "owner" {
+				told = true
+			}
+		}
+		if !told {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if !told {
+		t.Fatalf("owner was not told; sent=%+v log:\n%s", ch.Sent(), log.String())
+	}
 
 	cancel()
 	select {
@@ -242,5 +276,208 @@ func TestDreamingRunsOnInterval(t *testing.T) {
 	}
 	if !strings.Contains(string(curated), "consolidated by dream") {
 		t.Fatalf("dream result not persisted:\n%s", curated)
+	}
+}
+
+func TestStartupTellsTheOwnerAboutPreviousSessions(t *testing.T) {
+	dir := definition(t)
+	stateDir := t.TempDir()
+	db, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := db.Store().Sessions().Upsert(context.Background(), storage.SessionRecord{
+		ID: "old", AgentInstanceID: "daemon", Name: "daemon", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
+	var log lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- serve.Run(ctx, serve.Config{
+			Options:       compose.Options{AgentDir: dir, StateDir: stateDir, Version: "test"},
+			Channels:      []channel.Channel{ch},
+			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
+			Notify:        &log,
+		})
+	}()
+	if !ch.WaitReady(5 * time.Second) {
+		t.Fatalf("channel did not start; log:\n%s", log.String())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var told bool
+	for !told && time.Now().Before(deadline) {
+		for _, out := range ch.Sent() {
+			if strings.Contains(out.Text(), "still here") && out.To.User == "owner" {
+				told = true
+			}
+		}
+		if !told {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v; log:\n%s", err, log.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+	if !told {
+		t.Fatalf("owner was not told about the previous session; sent=%+v log:\n%s", ch.Sent(), log.String())
+	}
+}
+
+func TestServeHTTPWithoutAChannel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var log lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- serve.Run(ctx, serve.Config{
+			Options:  compose.Options{AgentDir: definition(t), StateDir: t.TempDir(), Version: "test"},
+			HTTPAddr: "127.0.0.1:0",
+			Notify:   &log,
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(log.String(), "http on") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(log.String(), "http on") {
+		t.Fatalf("http face did not start; log:\n%s", log.String())
+	}
+	if err := serve.Run(context.Background(), serve.Config{
+		Options: compose.Options{AgentDir: definition(t), StateDir: t.TempDir(), Version: "test"},
+	}); err == nil {
+		t.Fatal("serve with neither a channel nor HTTP was accepted")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v; log:\n%s", err, log.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
+func TestOwnerManagesMemoryFromTheChannel(t *testing.T) {
+	dir := definition(t)
+	stateDir := t.TempDir()
+	seed, err := memory.Open(filepath.Join(stateDir, "memory", "daemon"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Curate(context.Background(), []byte("the password is swordfish"), memory.Provenance{
+		Source: memory.SourceUser, Trust: memory.Trusted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
+	var log lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- serve.Run(ctx, serve.Config{
+			Options:       compose.Options{AgentDir: dir, StateDir: stateDir, Version: "test"},
+			Channels:      []channel.Channel{ch},
+			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
+			Notify:        &log,
+		})
+	}()
+	if !ch.WaitReady(5 * time.Second) {
+		t.Fatalf("channel did not start; log:\n%s", log.String())
+	}
+	if err := ch.Deliver(textInbound("owner", "memory")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "swordfish")
+	if err := ch.Deliver(textInbound("owner", "forget swordfish")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "Forgot 1")
+	if err := ch.Deliver(textInbound("owner", "memory set likes tea")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "Memory updated")
+	if err := ch.Deliver(textInbound("owner", "memory")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "likes tea")
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v; log:\n%s", err, log.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
+func TestOwnerSeesStatusAndCanHandOff(t *testing.T) {
+	dir := definition(t)
+	beta := t.TempDir()
+	write(t, beta, "agent.yaml", "name: beta\nharness: fake\nmodel: fake-model\n")
+	write(t, beta, "context/persona.md", "You are the other one.\n")
+	stateDir := t.TempDir()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := channelfake.New(channelfake.Options{Caps: channelfake.AllCaps()})
+	var log lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- serve.Run(ctx, serve.Config{
+			Options:       compose.Options{AgentDir: dir, StateDir: stateDir, Version: "test"},
+			Agents:        []string{beta},
+			Channels:      []channel.Channel{ch},
+			OwnerIdentity: channel.Identity{Channel: "fake", User: "owner"},
+			Notify:        &log,
+		})
+	}()
+	if !ch.WaitReady(5 * time.Second) {
+		t.Fatalf("channel did not start; log:\n%s", log.String())
+	}
+	if err := ch.Deliver(textInbound("owner", "status")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "daemon: idle")
+	if err := ch.Deliver(textInbound("owner", "handoff beta take the deploy")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "Handed to beta")
+	note, err := os.ReadFile(filepath.Join(stateDir, "inbox", "beta"))
+	if err != nil || !strings.Contains(string(note), "take the deploy") {
+		t.Fatalf("inbox = %q err=%v", note, err)
+	}
+	if err := ch.Deliver(textInbound("owner", "@beta hello beta")); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, ch, "hello beta")
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v; log:\n%s", err, log.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("serve did not stop")
 	}
 }

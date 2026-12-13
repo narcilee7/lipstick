@@ -22,6 +22,7 @@ import (
 	"github.com/lipstick-dev/lipstick/host"
 	"github.com/lipstick-dev/lipstick/memory"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
 	"github.com/lipstick-dev/lipstick/state"
@@ -68,8 +69,8 @@ func resolveSessionID(requested string) (string, error) {
 }
 
 func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err error) {
-	if err := os.MkdirAll(p.Workspace, 0o755); err != nil {
-		return nil, fmt.Errorf("create workspace: %w", err)
+	if mkdirErr := os.MkdirAll(p.Workspace, 0o755); mkdirErr != nil {
+		return nil, fmt.Errorf("create workspace: %w", mkdirErr)
 	}
 
 	setup, err := resolveSandbox(ctx, p.Def, p.Workspace, p.Harness)
@@ -107,7 +108,10 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	// One broker is shared by the driver's decision path and by every surface
 	// that answers through Session.Resolve.
 	broker := host.NewBroker()
-	provider, err := newProvider(p.Harness, opts.Binary, approvalEngine(p.Def, broker))
+	provider := opts.Provider
+	if provider == nil {
+		provider, err = newProvider(p.Harness, opts.Binary, approvalEngine(p.Def, broker))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -126,10 +130,21 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 			return nil, err
 		}
 	}
-	agentEnv, err := credential.ResolveMap(ctx, p.Def.Env, secrets)
+	// An OAuth document in the store refreshes before the value is injected.
+	// A plain string is returned unchanged.
+	secrets = credential.WithOAuth(secrets, nil)
+	// The redaction policy, created before anything resolves a secret: it holds
+	// the values this run must never write down. A shared one (the daemon) also
+	// covers the gateway's audit trail.
+	red := opts.Redactor
+	if red == nil {
+		red = redact.New()
+	}
+	agentEnv, agentSecrets, err := credential.ResolveTracked(ctx, p.Def.Env, secrets)
 	if err != nil {
 		return nil, fmt.Errorf("agent env: %w", err)
 	}
+	registerSecrets(red, agentSecrets)
 
 	memStore := opts.Memory
 	if memStore == nil {
@@ -154,6 +169,7 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 
 	cfg := host.Config{
 		Provider:        provider,
+		Redactor:        red,
 		Approvals:       broker,
 		AgentInstanceID: p.Def.Name,
 		WorkDir:         p.Workspace,
@@ -165,6 +181,11 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		Model:     p.Def.Model,
 		Wrap:      setup.wrap,
 		Assembler: assembly.New(memory.NewProvider(memStore)).WithBudget(assembly.DefaultBudget),
+	}
+	if p.Def.Budget != nil {
+		cfg.SessionTokenLimit = p.Def.Budget.SessionTokens
+		cfg.DailyTokenLimit = p.Def.Budget.DailyTokens
+		cfg.AddDaily = dailyAdder(p.StateDir, p.Def.Name)
 	}
 	if !opts.NoRecord {
 		cfg.Recorder = memory.NewRecorder(memStore)
@@ -181,9 +202,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		cfg.EventLog = opts.EventLog
 		eventLog = opts.EventLog
 	case !opts.NoPersist:
-		db, err := sqlite.Open(state.DBPath(p.StateDir))
-		if err != nil {
-			return nil, err
+		db, openErr := sqlite.Open(state.DBPath(p.StateDir))
+		if openErr != nil {
+			return nil, openErr
 		}
 		cfg.Store = db.Store()
 		cfg.EventLog = db.EventLog()
@@ -199,12 +220,16 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		return nil, err
 	}
 
+	// The tool plane starts before the host exists. Connector approvals publish
+	// onto the host bus, so the publisher is bound once the host is up and
+	// before the harness can call a tool.
+	pub := &eventPublisher{}
 	// Start the ingress before the harness: a harness that connects before the
 	// socket exists reports "MCP unavailable" and silently loses its tools.
-	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, planeTransport{
+	plane, err := startToolPlane(ctx, p.Def, p.Workspace, p.SocketPath, opts.Version, secrets, red, planeTransport{
 		HTTPListener: p.MCPListener,
 		Token:        p.MCPToken,
-	}, delegateConfig{
+	}, connectorGuard(p.Def, broker, pub, sessionID), delegateConfig{
 		Command:       opts.DelegateAgent,
 		Events:        eventLog,
 		ParentSession: sessionID,
@@ -226,6 +251,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 		return nil, herr
 	}
 	closers = append(closers, func() error { return h.Close(context.Background()) })
+	pub.bind(h.Record)
+	events := h.Subscribe()
+	closers = append(closers, func() error { h.Unsubscribe(events); return nil })
 
 	spec := harness.SessionSpec{
 		WorkDir:         p.Workspace,
@@ -246,9 +274,9 @@ func Start(ctx context.Context, p *Prepared, opts Options) (sess *Session, err e
 	if err != nil {
 		return nil, err
 	}
-
-	events := h.Subscribe()
-	closers = append(closers, func() error { h.Unsubscribe(events); return nil })
+	for _, c := range p.Def.Connectors {
+		h.Record(boundConnectorEvent(sessionID, c))
+	}
 
 	// An empty prompt opens an interactive session (TUI): the surface submits
 	// turns itself. A batch run keeps its first turn here.
@@ -286,6 +314,12 @@ func StartNew(ctx context.Context, opts Options) (*Session, error) {
 	return Start(ctx, p, opts)
 }
 
+// Busy reports whether a turn is running.
+func (s *Session) Busy() bool { return s.sess.Busy() }
+
+// Queued reports how many turns are waiting behind the active one.
+func (s *Session) Queued() int { return s.sess.Queued() }
+
 // Submit sends one user turn to the session. Interactive surfaces call this
 // for every message; a batch run called it once at Start.
 func (s *Session) Submit(_ context.Context, in protocol.Input) error { return s.sess.Submit(in) }
@@ -318,4 +352,34 @@ func (s *Session) Close(ctx context.Context) error {
 		s.closeErr = errors.Join(errs...)
 	})
 	return s.closeErr
+}
+
+// Abort stops the active turn the way a signal does.
+//
+// The interrupt alone is not enough: a stopped run that leaves no record looks
+// identical in the event log to a run that is still going (found by pressing
+// Ctrl-C during `lipstick run` — the log ended at a tool_call, with no
+// turn_completed, no session_state, nothing). So the reason is recorded
+// durably, before the engine's own final frames arrive, and reads as
+// "abort requested; here is how the engine ended it".
+//
+// Close still runs afterwards and captures memory as usual: aborting must not
+// also mean losing the turn.
+func (s *Session) Abort(ctx context.Context, reason string) error {
+	if s == nil || s.sess == nil {
+		return nil
+	}
+	busy := s.sess.Busy()
+	err := s.sess.Interrupt(ctx)
+	if busy && s.host != nil {
+		s.host.Record(protocol.Event{
+			SessionID: s.ID,
+			Type:      protocol.EventSessionState,
+			Payload: protocol.SessionStatePayload{
+				Kind:   protocol.SessionAborted,
+				Detail: reason,
+			},
+		})
+	}
+	return err
 }

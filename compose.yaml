@@ -1,0 +1,24 @@
+# One host process, the state directory on a volume, the agent definition
+# mounted from the machine. A public bind requires a token.
+services:
+  lipstick:
+    build: .
+    command:
+      - serve
+      - --agent
+      - /agent
+      - --http-addr
+      - 0.0.0.0:8787
+      - --http-token
+      - ${LIPSTICK_HTTP_TOKEN:?set LIPSTICK_HTTP_TOKEN}
+    environment:
+      LIPSTICK_STATE: /var/lib/lipstick
+    volumes:
+      - lipstick-state:/var/lib/lipstick
+      - ./agent:/agent:ro
+    ports:
+      - "8787:8787"
+    restart: unless-stopped
+
+volumes:
+  lipstick-state:

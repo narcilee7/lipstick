@@ -99,6 +99,10 @@ type ToolSource struct {
 	// Headers carries per-connection HTTP headers (e.g. a short-lived token
 	// injected by the credential store). It is never materialized to disk.
 	Headers map[string]string
+	// HeadersFunc resolves headers per request, for credentials that change
+	// while a session is running. A value captured at bind time is a token that
+	// expires; this is a question asked again each time (see ADR-0041).
+	HeadersFunc func(ctx context.Context) (map[string]string, error)
 }
 
 // SessionSpec asks an environment to open an isolated view for one lipstick

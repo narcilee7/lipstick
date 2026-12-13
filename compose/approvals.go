@@ -23,6 +23,16 @@ type approvalHandler func(ctx context.Context, req protocol.ApprovalRequestPaylo
 // approvalEngine builds the decider for a definition. Rules first, then the
 // mode, then the broker (a human), then deny if no surface can answer.
 func approvalEngine(def agent.Definition, broker *host.Broker) approvalHandler {
+	engine := policy.New(approvalPosture(def))
+	engine.Escalate = func(ctx context.Context, req policy.Request) protocol.ApprovalDecision {
+		return broker.Handler(ctx, approvalPayload(req))
+	}
+	return decideWith(engine)
+}
+
+// approvalPosture is the definition's mode and prefix rules, shared by the
+// harness callback and the connector tool guard so the two cannot drift.
+func approvalPosture(def agent.Definition) (policy.Mode, []policy.Rule) {
 	mode := policy.Ask
 	switch def.ApprovalsMode() {
 	case agent.ApprovalsAllow:
@@ -30,7 +40,6 @@ func approvalEngine(def agent.Definition, broker *host.Broker) approvalHandler {
 	case agent.ApprovalsDeny:
 		mode = policy.Deny
 	}
-
 	var rules []policy.Rule
 	if def.ApprovalPolicy != nil {
 		for _, prefix := range def.ApprovalPolicy.Deny {
@@ -40,16 +49,19 @@ func approvalEngine(def agent.Definition, broker *host.Broker) approvalHandler {
 			rules = append(rules, policy.Rule{TitlePrefix: prefix, Decision: protocol.DecisionAllowOnce})
 		}
 	}
+	return mode, rules
+}
 
-	engine := policy.New(mode, rules)
-	engine.Escalate = func(ctx context.Context, req policy.Request) protocol.ApprovalDecision {
-		return broker.Handler(ctx, protocol.ApprovalRequestPayload{
-			ApprovalID: req.ApprovalID,
-			Kind:       req.Kind,
-			Title:      req.Title,
-			Detail:     req.Detail,
-		})
+func approvalPayload(req policy.Request) protocol.ApprovalRequestPayload {
+	return protocol.ApprovalRequestPayload{
+		ApprovalID: req.ApprovalID,
+		Kind:       req.Kind,
+		Title:      req.Title,
+		Detail:     req.Detail,
 	}
+}
+
+func decideWith(engine *policy.Engine) approvalHandler {
 	return func(ctx context.Context, req protocol.ApprovalRequestPayload) protocol.ApprovalDecision {
 		return engine.Decide(ctx, policy.Request{
 			ApprovalID: req.ApprovalID,

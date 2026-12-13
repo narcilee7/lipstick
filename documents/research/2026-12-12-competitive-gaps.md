@@ -4,6 +4,7 @@
 - 状态：初版。对照的是**当天代码**，不是早上的架构草案。
 - 关联：[常驻托管 Agent 形态](./2026-12-12-managed-agent-landscape.md)、[运行时竞品](./2026-12-12-agent-runtimes.md)、[愿景](../vision/vision-first.md)
 - 取代：形态调研 §4.2 的六条缺口。那一节写于双工、委派、浏览器、记忆、静态密钥落地之前，继续拿它排期会把已闭合的事再做一遍。竞品**描述**仍以那篇为准；**缺口**以本文为准。
+- 进展：G1 绑定契约见 [ADR-0038](../decisions/0038-connectors.md)。凭证若是带 access_token、refresh_token、token_url、expires_at 的文档，注入前会刷新，普通字符串不变。G2 见 [ADR-0039](../decisions/0039-dream-notifies-owner.md)，另加进程起来时的「Back.」。G3：`serve` 可以只开 HTTP，通道 token 接受 `${secret:name}`，`--agent` 可重复，`init` / `doctor` / `state export|import`，以及 Dockerfile、compose.yaml、deploy/lipstick.service。G4：本机 egress 代理；Seatbelt 只放行代理端口，容器和 bubblewrap 把命令指到同一代理。G5：主人用 `memory` / `memory set` / `forget`，HTTP 有同样的三个入口。G6：定义里的 `budget.session_tokens` / `daily_tokens`，越过就停并把原因送回通道。G7：Slack socket mode、`install agent|skill`、`@name` 与 `handoff`、`status`（working / blocked / idle）、`machines`。HTTP `/` 是主人可读的状态页。第六节不追的项和 WhatsApp / iMessage 仍不做。正文表格是当天的快照，以这段进展和代码为准。
 
 ## 1. 调研问题
 

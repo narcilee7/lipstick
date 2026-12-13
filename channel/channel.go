@@ -26,6 +26,7 @@ const (
 	NameTerminal = "terminal"
 	NameTelegram = "telegram"
 	NameFeishu   = "feishu"
+	NameSlack    = "slack"
 )
 
 // SurfaceKind classifies where a conversation lives. The kind participates in

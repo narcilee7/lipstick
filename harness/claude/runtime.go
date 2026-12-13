@@ -38,6 +38,10 @@ type runtime struct {
 
 	mu        sync.Mutex
 	sessionID string
+	// toolNames remembers tool_use id → name. A tool_result frame carries only
+	// the id, and a durable record without the tool's name is a replay that
+	// says "tool_call completed" and nothing else.
+	toolNames map[string]string
 	// pending routes control_response frames back to their caller. Claude
 	// blocks its turn until a permission request is answered, so these must be
 	// correlated rather than fired and forgotten.
@@ -170,12 +174,24 @@ func (r *runtime) readLoop(stdout io.Reader) {
 		if handled := r.handleControl(raw); handled {
 			continue
 		}
-		if evs := convertMessage(raw, r.captureSessionID, r.version, r.caps); len(evs) > 0 {
+		if evs := convert(raw, r.captureSessionID, r.version, r.caps, r.names()); len(evs) > 0 {
 			for _, ev := range evs {
 				r.bus.Publish(ev)
 			}
 		}
 	}
+}
+
+// names exposes the tool_use id → name table under the runtime lock. The map
+// is touched by the read loop only, but the lock also guards it for the tests
+// that drive convert directly.
+func (r *runtime) names() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.toolNames == nil {
+		r.toolNames = make(map[string]string)
+	}
+	return r.toolNames
 }
 
 func (r *runtime) captureSessionID(id string) {

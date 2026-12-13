@@ -22,6 +22,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/lipstick-dev/lipstick/capability"
+	"github.com/lipstick-dev/lipstick/internal/process"
 )
 
 // Transport names accepted by a ServerConfig.
@@ -47,6 +48,14 @@ type ServerConfig struct {
 	Env map[string]string
 	// Headers are attached to every request of a streamable HTTP server.
 	Headers map[string]string
+	// HeadersFunc supplies the headers for each request instead of a fixed
+	// map. It exists because a credential can outlive its token: an OAuth
+	// connector's access token expires mid-session, and a long-lived MCP
+	// connection must not carry the dead one. Resolving per request means the
+	// credential store (and its refresh) is consulted again each time.
+	//
+	// When both are set, HeadersFunc wins.
+	HeadersFunc func(ctx context.Context) (map[string]string, error)
 }
 
 // Validate checks a server config.
@@ -244,6 +253,10 @@ func transportFor(cfg ServerConfig) (sdkmcp.Transport, error) {
 		// #nosec G204 -- the command comes from operator configuration, which
 		// is exactly as trusted as lipstick's own config file.
 		cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)
+		// The SDK starts this command itself, so supervision has to be applied
+		// here: group membership for a later group kill, and (on Linux) death
+		// with lipstick. A server that survives us keeps its credentials.
+		process.Prepare(cmd)
 		cmd.Dir = cfg.WorkDir
 		if cfg.Env != nil {
 			cmd.Env = os.Environ()
@@ -254,12 +267,14 @@ func transportFor(cfg ServerConfig) (sdkmcp.Transport, error) {
 		return &sdkmcp.CommandTransport{Command: cmd}, nil
 	case TransportHTTP:
 		tr := &sdkmcp.StreamableClientTransport{Endpoint: cfg.Endpoint}
-		if len(cfg.Headers) > 0 {
+		if cfg.HeadersFunc != nil {
+			tr.HTTPClient = &http.Client{Transport: headerRoundTripper{resolve: cfg.HeadersFunc}}
+		} else if len(cfg.Headers) > 0 {
 			headers := make(map[string]string, len(cfg.Headers))
 			for k, v := range cfg.Headers {
 				headers[k] = v
 			}
-			tr.HTTPClient = &http.Client{Transport: headerRoundTripper{headers: headers}}
+			tr.HTTPClient = &http.Client{Transport: headerRoundTripper{resolve: fixedHeaders(headers)}}
 		}
 		return tr, nil
 	default:
@@ -267,14 +282,28 @@ func transportFor(cfg ServerConfig) (sdkmcp.Transport, error) {
 	}
 }
 
+// headerRoundTripper applies headers to every request of a streamable HTTP
+// connection. The transport runs per request, not per handshake, which is what
+// makes a rotated token take effect without reconnecting.
 type headerRoundTripper struct {
-	headers map[string]string
+	resolve func(ctx context.Context) (map[string]string, error)
 }
 
 func (r headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	headers, err := r.resolve(req.Context())
+	if err != nil {
+		// The request is not sent. The caller (a tool call) sees this, which is
+		// the difference between "the agent knows the sign-in lapsed" and a
+		// 401 it cannot explain.
+		return nil, err
+	}
 	clone := req.Clone(req.Context())
-	for k, v := range r.headers {
+	for k, v := range headers {
 		clone.Header.Set(k, v)
 	}
 	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func fixedHeaders(headers map[string]string) func(context.Context) (map[string]string, error) {
+	return func(context.Context) (map[string]string, error) { return headers, nil }
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -69,6 +70,15 @@ func Start(spec Spec) (*Proc, error) {
 	return StartCmd(cmd)
 }
 
+// Prepare gives a command the same supervision Start applies — its own process
+// group and, on Linux, death with the parent — for callers that must start it
+// themselves (the MCP command transport owns its own Start).
+//
+// Without it a stdio MCP server is a child of lipstick that nothing can reach:
+// no group to signal, no parent-death signal, so a hard death of lipstick leaves
+// it running with the credentials it was handed.
+func Prepare(cmd *exec.Cmd) { applySysProcAttr(cmd) }
+
 // StartCmd starts an already-constructed command (for example one wrapped by
 // a sandbox backend) under the same process-group supervision as Start.
 // cmd.Stdout must be nil: StartCmd owns the stdout pipe and exposes it via
@@ -99,13 +109,29 @@ func startCmd(cmd *exec.Cmd, cleanup func()) (*Proc, error) {
 	// The command's Stdout is handed to the caller before Start so the
 	// consumer never races the wait loop.
 	p.stdout = stdout
-	if err := cmd.Start(); err != nil {
-		if cleanup != nil {
-			cleanup()
-		}
-		return nil, err
-	}
+
+	// Start and Wait happen on one goroutine locked to its OS thread, and it
+	// does not return until the child exits.
+	//
+	// This is not fussiness: the parent-death signal (parentdeath_linux.go) is
+	// delivered when the *thread* that created the child dies, not when the
+	// process does. Go retires idle threads, so starting from an arbitrary
+	// goroutine gets the child killed milliseconds later — measured on this
+	// branch, where every `lipstick run` against a real engine failed with
+	// "run: write |1: file already closed". Keeping the spawning thread alive
+	// for the child's lifetime is what makes the guarantee real.
+	started := make(chan error, 1)
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := cmd.Start(); err != nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			started <- err
+			return
+		}
+		started <- nil
 		p.waitOnce.Do(func() {
 			p.waitErr = cmd.Wait()
 			if cleanup != nil {
@@ -114,7 +140,20 @@ func startCmd(cmd *exec.Cmd, cleanup func()) (*Proc, error) {
 			close(p.waitDone)
 		})
 	}()
+	if err := <-started; err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// PID is the supervised process's id, and with it the id of its process group
+// (Start makes the child a group leader). Callers use it for logs and for
+// asserting cleanup; they must not signal it themselves.
+func (p *Proc) PID() int {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
 }
 
 // Stdout returns the process stdout stream.

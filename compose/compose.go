@@ -29,7 +29,9 @@ import (
 	"github.com/lipstick-dev/lipstick/agentfile"
 	"github.com/lipstick-dev/lipstick/credential"
 	mcpingress "github.com/lipstick-dev/lipstick/gateway/mcp"
+	"github.com/lipstick-dev/lipstick/harness"
 	"github.com/lipstick-dev/lipstick/memory"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/resource"
 	"github.com/lipstick-dev/lipstick/resource/binder"
 	"github.com/lipstick-dev/lipstick/state"
@@ -73,6 +75,18 @@ type Options struct {
 	// Credentials overrides the local file store (embedders, tests). Nil uses
 	// <state>/credentials.json.
 	Credentials credential.Store
+
+	// Redactor, when set, is the redaction policy this run registers its secrets
+	// with. A long-lived surface passes one shared instance so a token leaked in
+	// one session is redacted in the audit trail of the gateway too; a one-shot
+	// run can leave it nil.
+	Redactor *redact.Redactor
+
+	// Provider overrides the driver the harness name would select. It exists
+	// for embedders that bring their own driver and for tests that need a
+	// scripted engine: the projection still reports the definition's harness,
+	// so nothing downstream starts guessing about capabilities.
+	Provider harness.Provider
 }
 
 // Projection is the answer to "what would this run do", with no side effects.
@@ -183,7 +197,12 @@ func Prepare(opts Options) (*Prepared, error) {
 			return nil, fmt.Errorf("remote placement: mcp listener: %w", lerr)
 		}
 		mcpln = ln
-		mcpPort = ln.Addr().(*net.TCPAddr).Port
+		addr, ok := ln.Addr().(*net.TCPAddr)
+		if !ok {
+			_ = ln.Close()
+			return nil, fmt.Errorf("remote placement: mcp listener has non-TCP address %T", ln.Addr())
+		}
+		mcpPort = addr.Port
 		mcpToken = randomToken()
 		url := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpPort)
 		mcpServers = []binder.MCPServer{{

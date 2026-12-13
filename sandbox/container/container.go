@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lipstick-dev/lipstick/sandbox"
+	"github.com/lipstick-dev/lipstick/sandbox/egress"
 )
 
 // Options configures the container backend.
@@ -81,7 +82,7 @@ func New(opts Options) (*Backend, error) {
 	probe.Env = dockerEnv(opts.DockerHost)
 	out, err := probe.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s daemon is not reachable: %v", sandbox.ErrUnavailable, name, err)
+		return nil, fmt.Errorf("%w: %s daemon is not reachable: %w", sandbox.ErrUnavailable, name, err)
 	}
 
 	image := opts.Image
@@ -107,8 +108,9 @@ func New(opts Options) (*Backend, error) {
 			WorkspaceWrite: true,
 			FullAccess:     true,
 			NetworkOff:     true,
-			// A domain allowlist needs an egress proxy sidecar; refusing is
-			// honest, silently allowing all traffic is not.
+			// A domain allowlist is applied by the egress proxy Wrap starts.
+			// The flag stays false: a process that ignores the proxy still
+			// has the bridge, so this is not the conformance port filter.
 			NetworkAllowlist: false,
 		},
 	}
@@ -138,9 +140,23 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 	if cp.Enforcement != "" && cp.Enforcement != sandbox.EnforcementContainer {
 		return nil, fmt.Errorf("%w: container backend cannot enforce %q", sandbox.ErrUnsupported, cp.Enforcement)
 	}
+	var proxyEnv []string
+	var proxyCleanup func()
 	if cp.Network == sandbox.NetworkAllowlist {
-		return nil, fmt.Errorf("%w: domain allowlists need an egress proxy; the container backend supports off/on", sandbox.ErrUnsupported)
+		proxy, proxyErr := egress.Start("0.0.0.0:0", cp.Allowlist)
+		if proxyErr != nil {
+			return nil, proxyErr
+		}
+		proxyCleanup = func() { _ = proxy.Close() }
+		proxyEnv = proxy.EnvFor("host.docker.internal")
+		cp.Network = sandbox.NetworkOn
 	}
+	released := false
+	defer func() {
+		if !released && proxyCleanup != nil {
+			proxyCleanup()
+		}
+	}()
 	if cmd.Path == "" {
 		return nil, errors.New("sandbox: command path is required")
 	}
@@ -188,6 +204,9 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 	if cp.Network == sandbox.NetworkOff {
 		args = append(args, "--network", "none")
 	}
+	if len(proxyEnv) > 0 {
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
+	}
 	if user := b.user(); user != "" {
 		args = append(args, "--user", user)
 	}
@@ -216,7 +235,7 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 		if _, err := os.Stat(p); err != nil {
 			continue
 		}
-		target := containerWork
+		var target string
 		if rel, err := filepath.Rel(hostWork, p); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 			target = path.Join(containerWork, filepath.ToSlash(rel))
 		} else {
@@ -230,7 +249,7 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 		mount(p, p, false)
 	}
 
-	for _, kv := range sandboxEnv(cmd.Env) {
+	for _, kv := range append(sandboxEnv(cmd.Env), proxyEnv...) {
 		args = append(args, "-e", kv)
 	}
 	args = append(args, b.image, cmd.Path)
@@ -250,7 +269,11 @@ func (b *Backend) Wrap(ctx context.Context, policy sandbox.Policy, workDir strin
 		defer cancel()
 		// --rm usually removed it already; this covers a killed child.
 		_ = exec.CommandContext(ctx, b.bin, "rm", "-f", name).Run()
+		if proxyCleanup != nil {
+			proxyCleanup()
+		}
 	}
+	released = true
 	return &sandbox.Wrapped{Cmd: out, Cleanup: cleanup}, nil
 }
 

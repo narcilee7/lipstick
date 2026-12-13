@@ -218,3 +218,73 @@ func ResolveMap(ctx context.Context, env map[string]string, store Store) (map[st
 }
 
 var _ Store = (*FileStore)(nil)
+
+// Resolved is one value that came out of the credential store, with the name it
+// came from. Redaction needs both: the value to remove, and the name to keep, so
+// a log line says which secret leaked without saying what it was.
+type Resolved struct {
+	Name  string
+	Value string
+}
+
+// ResolveTracked resolves a map like ResolveMap and additionally reports every
+// value that came from a ${secret:name} reference.
+//
+// It exists so the caller does not have to re-parse the references to learn what
+// to redact: this function already knows exactly which substrings were secrets
+// and which were ordinary configuration.
+func ResolveTracked(ctx context.Context, env map[string]string, store Store) (map[string]string, []Resolved, error) {
+	if len(env) == 0 {
+		return env, nil, nil
+	}
+	out := make(map[string]string, len(env))
+	var secrets []Resolved
+	for k, v := range env {
+		if !strings.Contains(v, "${secret:") {
+			out[k] = v
+			continue
+		}
+		if store == nil {
+			return nil, nil, fmt.Errorf("credential: %s references a secret but no store is configured", k)
+		}
+		resolved, err := Resolve(ctx, v, store)
+		if err != nil {
+			return nil, nil, fmt.Errorf("credential: %s: %w", k, err)
+		}
+		out[k] = resolved
+		for _, name := range secretNames(v) {
+			// The resolved value is registered whole: for a header like
+			// "Authorization: Bearer ${secret:x}" the whole string is what
+			// appears in a log line, so redacting it leaves the scheme word and
+			// the name behind.
+			value, err := store.Get(ctx, name)
+			if err != nil {
+				continue
+			}
+			secrets = append(secrets, Resolved{Name: name, Value: value})
+		}
+	}
+	return out, secrets, nil
+}
+
+// secretNames lists the ${secret:name} references in a value.
+func secretNames(value string) []string {
+	const prefix = "${secret:"
+	var out []string
+	rest := value
+	for {
+		start := strings.Index(rest, prefix)
+		if start < 0 {
+			return out
+		}
+		rest = rest[start+len(prefix):]
+		end := strings.IndexByte(rest, '}')
+		if end < 0 {
+			return out
+		}
+		if name := strings.TrimSpace(rest[:end]); name != "" {
+			out = append(out, name)
+		}
+		rest = rest[end+1:]
+	}
+}

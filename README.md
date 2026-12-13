@@ -18,6 +18,27 @@ apps/cli/internal/serve/    # daemon：gateway 驱动 compose，每会话一个 
 components/   # 可复用 TUI 组件（theme/transcript/composer/approval/status/tui）
 ```
 
+## 安装
+
+macOS / Linux（默认安装到 `~/.local/bin`，不依赖 sudo）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/narcilee7/lipstick/main/scripts/install.sh | sh
+```
+
+安装指定版本或自定义目录：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/narcilee7/lipstick/main/scripts/install.sh | sh -s -- v0.1.0
+curl -fsSL https://raw.githubusercontent.com/narcilee7/lipstick/main/scripts/install.sh | LIPSTICK_INSTALL_DIR="$HOME/bin" sh -s -- v0.1.0
+```
+
+Windows 从 [GitHub Releases](https://github.com/narcilee7/lipstick/releases) 下载对应架构的 `.zip`，解压后将 `lipstick.exe` 加入 `PATH`。每个 Release 同时提供六个平台的压缩包、`checksums.txt`（SHA-256）和 GitHub 构建来源证明；Unix 安装脚本会自动核对校验和。
+
+```bash
+lipstick version
+```
+
 ## 开发
 
 ```bash
@@ -32,15 +53,30 @@ make fmt-check  # 校验格式
 make tidy       # go mod tidy 并校验未产生 diff
 make modelgw    # 模型网关：测试 + 编译（独立 module）
 make ci         # fmt-check + tidy + vet + lint + test-race + build + modelgw
+make dist       # GoReleaser 快照：在 dist/ 构建六平台制品，不发布
+make release-check # 校验 GoReleaser 配置
 ```
 
-`make help` 可列出全部目标。
+`make help` 可列出全部目标。本地快照与校验需要先安装 [GoReleaser v2](https://goreleaser.com/install/)。
+
+## 发布
+
+CI 在 PR 和 `main` 上运行 Ubuntu / macOS / Windows 测试、格式与依赖检查、lint、模型网关测试，并上传六平台快照制品。正式版本使用语义化标签，推送后由 `Release` workflow 重跑质量门禁并发布：
+
+```bash
+git tag -a v0.1.0 -m "lipstick v0.1.0"
+git push origin v0.1.0
+```
+
+标签 `v0.1.0` 会生成版本号 `0.1.0`；`v0.2.0-rc.1`、`v0.2.0-beta.1` 等标签自动发布为 prerelease。发布结果包含 darwin / linux / windows 的 amd64 与 arm64 压缩包、SHA-256 校验和、自动变更日志和构建来源证明。workflow 只需仓库自带的 `GITHUB_TOKEN`，无需额外密钥。
 
 当前进度：
 
 - **Phase 01 骨架**：`protocol`（事件/输入模型）、`harness`（契约接口 + fake/pi driver）、`storage`（端口 + mem 实现 + 共享 conformance）。
 - **Gateway 契约层**：`channel`（双工 Channel 契约 + 能力梯度 + 共享 conformance）、`channel/terminal|telegram|feishu`（薄适配器，SDK 组合）、`gateway`（确定性路由、出站降级队列、审批生命周期）、`gateway/edge`（pairing / allowlist / 审计）。
-- **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、BM25+recency、summary/facts、lineage graph、可选 vector index、pack audit、`memory_search/get/write` 工具）。- **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
+- **Memory 契约层**：`memory`（append-only ledger + `MEMORY.md`/daily materialization、修订/来源/时序、Forget/Withhold/Incognito、BM25+recency、summary/facts、lineage graph、可选 vector index、pack audit、`memory_search/get/write` 工具）。
+- **Capability Bridge**：`capability`（工具目录）、`capability/mcpclient`（上游 MCP server → 工具目录）、`gateway/mcp`（MCP ingress，stdio / Unix socket）。
+- **Connector presets**（[ADR-0040](documents/decisions/0040-connector-presets.md)、[ADR-0041](documents/decisions/0041-oauth-first-authorization.md)）：`type: github|linear|stripe|notion|figma|sentry|atlassian|slack|brave-search` 让"我签进了这个系统"变成三行定义——启动方式、注入点（env 或 header）与版本钉在 `connector` 目录里并有测试。9 个里 7 个是托管端点（3 个静态 token、4 个 OAuth）；`lipstick connectors login <type>` 走 MCP 标准的发现（RFC 9728/8414）+ 动态注册（RFC 7591）+ PKCE S256 + loopback 回调，存下的凭证由 `credential.WithOAuth` 自动续期，并在**每个 MCP 请求**上重新解析 header，所以长会话跨 token TTL 也不掉线；`--no-browser` 支持粘贴重定向（SSH/容器）；`lipstick connectors status` 一次看清每个连接是未签、静态 token、可续期（还剩多久）还是已过期。签不进去的系统（文件型凭证、argv 里的连接串）列在 `lipstick connectors list` 的 not-ready 一节并说明原因；`doctor` 区分"可续期"与"会静默过期"。
 - **Capability honesty**（[ADR-0014](documents/decisions/0014-capability-honesty.md)）：driver 的 `CapabilitySet` 只声明已接线的实现（移除 fork/model switch/compaction/approval observe/未接的 custom tools 与 sandbox 注入等假声明）；`internal/probe` 在 Start 时执行 `--version`，system_init 报告真实引擎版本，Codex 以 `initialize` 的 `serverInfo` 为准。
 - **三引擎工具面**（[ADR-0021](documents/decisions/0021-mcp-placement-pi-codex.md)）：Claude `.mcp.json`、Pi `.pi/mcp.json`、Codex `-c mcp_servers.*`（均按已安装 CLI 实测），`customTools` 相应为 true。
 - **Cloud harness**（[ADR-0035](documents/decisions/0035-cloud-harness-ssh.md)）：`placement: ssh` 把引擎放到远端（本地 ssh 客户端即进程传输），资源投影到远端；工具面因 MCP ingress 本地性明确缺席并报 lossy。

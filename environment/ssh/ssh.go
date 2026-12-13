@@ -200,7 +200,7 @@ func (s *session) ensure(ctx context.Context) error {
 			return fmt.Errorf("ssh: dial %s: %w", s.addr, err)
 		}
 		s.mu.Lock()
-		s.client, s.owned, client = c, c, c
+		s.client, s.owned = c, c
 		s.mu.Unlock()
 	}
 

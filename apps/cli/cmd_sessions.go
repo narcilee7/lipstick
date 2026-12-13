@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -113,6 +114,33 @@ func summarize(ev protocol.Event) string {
 		return fmt.Sprintf("sources=%v bytes=%d dropped=%v truncated=%v", p.Sources, p.Bytes, p.Dropped, p.Truncated)
 	case *protocol.AgentMessagePayload:
 		return p.Text
+	case *protocol.ToolCallPayload:
+		// A replay has to show what the agent did, not only what it said.
+		// The call id is dropped from the line: it is in --json, and it makes
+		// a column of noise here.
+		detail := string(p.Status)
+		switch {
+		case p.Result != "":
+			detail += " " + oneLine(p.Result, 120)
+		case p.Error != "":
+			detail += " " + oneLine(p.Error, 120)
+		case len(p.Args) > 0:
+			detail += " " + oneLine(string(p.Args), 120)
+		}
+		return p.Name + " " + detail
+	case *protocol.UsagePayload:
+		line := fmt.Sprintf("in=%d out=%d", p.InputTokens, p.OutputTokens)
+		if p.CacheRead != 0 || p.CacheWrite != 0 {
+			line += fmt.Sprintf(" cache=%d/%d", p.CacheRead, p.CacheWrite)
+		}
+		if p.CostUSD != 0 {
+			line += fmt.Sprintf(" cost=$%.4f", p.CostUSD)
+		}
+		return line
+	case *protocol.SessionStatePayload:
+		return string(p.Kind)
+	case *protocol.AuditPayload:
+		return p.Kind + " " + p.Outcome + " " + p.Detail
 	case *protocol.TurnCompletedPayload:
 		return "stop=" + p.StopReason
 	case *protocol.ApprovalRequestPayload:
@@ -124,4 +152,14 @@ func summarize(ev protocol.Event) string {
 	default:
 		return ""
 	}
+}
+
+// oneLine keeps a replay readable: tool output is multi-line and unbounded, and
+// a single call would otherwise flood the whole session listing.
+func oneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(strings.ReplaceAll(s, "\n", " ")), " ")
+	if r := []rune(s); len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return s
 }

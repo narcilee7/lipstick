@@ -188,6 +188,60 @@ func TestRun(t *testing.T) {
 	}
 }
 
+type immediateCLI struct {
+	rt *runtime
+}
+
+func (c *immediateCLI) Write(p []byte) (int, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(p, &head); err != nil {
+		return 0, err
+	}
+	if head.Type == "user" {
+		for _, raw := range []json.RawMessage{
+			[]byte(`{"type":"system","subtype":"init","session_id":"fast","model":"m"}`),
+			[]byte(`{"type":"result","subtype":"success","session_id":"fast","usage":{}}`),
+		} {
+			for _, ev := range convert(raw, c.rt.captureSessionID, c.rt.version, c.rt.caps, nil) {
+				c.rt.bus.Publish(ev)
+			}
+		}
+		close(c.rt.exited)
+	}
+	return len(p), nil
+}
+
+func TestRunSubscribesBeforeImmediateResponse(t *testing.T) {
+	rt := newRuntime(Options{Path: "claude"}, "/work")
+	rt.enc = transport.NewEncoder(&immediateCLI{rt: rt})
+	sess := &session{rt: rt}
+
+	run, err := sess.Run(context.Background(), protocol.Input{Messages: []protocol.Message{{
+		Role:    "user",
+		Content: []protocol.Block{{Type: protocol.BlockText, Text: "hello"}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initialized, completed bool
+	for ev := range run.Events() {
+		switch ev.Type {
+		case protocol.EventSystemInit:
+			initialized = true
+		case protocol.EventTurnCompleted:
+			completed = true
+		}
+	}
+	if _, err := run.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !initialized || !completed {
+		t.Fatalf("immediate response events lost: initialized=%v completed=%v", initialized, completed)
+	}
+}
+
 func TestInterrupt(t *testing.T) {
 	cli := newFakeCLI(t)
 	rt := newTestRuntime(cli)
@@ -480,6 +534,120 @@ func TestApprovalWithoutHandlerDenies(t *testing.T) {
 			return
 		case <-deadline:
 			t.Fatal("driver never answered the permission request")
+		}
+	}
+}
+
+// Names on the wire vs names in the log. Claude reaches lipstick's own tools
+// through an MCP server called "lipstick", so they arrive as
+// `mcp__lipstick__ws__fs_read`; every other surface (policy rules, connector
+// prefixes, the other drivers) calls that `ws__fs_read`. A driver that passes
+// the engine's spelling through makes approval rules silently stop matching,
+// which is why this is tested rather than normalised by eye.
+func TestToolNamesAreCanonical(t *testing.T) {
+	cases := map[string]string{
+		"Bash":                                "bash",
+		"Read":                                "Read",
+		"mcp__lipstick__ws__fs_read":          "ws__fs_read",
+		"mcp__lipstick__github__create_issue": "github__create_issue",
+		// A server the user configured outside lipstick keeps its namespace:
+		// claiming it as ours would make an approval rule look like it covers
+		// a tool it does not.
+		"mcp__web-reader__webReader": "mcp__web-reader__webReader",
+	}
+	for in, want := range cases {
+		if got := canonicalToolName(in); got != want {
+			t.Errorf("canonicalToolName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Recorded frames from a 2.1.318 run. The completion frame carries only the
+// tool_use id, and the result may be a string or a block array — both shapes
+// appeared in the same session.
+func TestToolLifecycleFromRecordedFrames(t *testing.T) {
+	names := map[string]string{}
+
+	started := []byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"mcp__lipstick__ws__fs_write","input":{"path":"a.txt","content":"x"}}]}}`)
+	evs := convert(started, func(string) {}, "2.1.318", capabilities, names)
+	if len(evs) != 1 || evs[0].Type != protocol.EventToolCall {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, _ := protocol.PayloadAs[protocol.ToolCallPayload](evs[0])
+	if p.Name != "ws__fs_write" || p.Status != protocol.ToolCallStarted || evs[0].CausedBy != "call_1" {
+		t.Fatalf("started = %+v caused_by=%q", p, evs[0].CausedBy)
+	}
+
+	// String content: the log line must be the text, not JSON with quotes.
+	completed := []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok","is_error":false}]}}`)
+	evs = convert(completed, func(string) {}, "2.1.318", capabilities, names)
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, _ = protocol.PayloadAs[protocol.ToolCallPayload](evs[0])
+	if p.Name != "ws__fs_write" || p.Result != "ok" || p.Status != protocol.ToolCallCompleted {
+		t.Fatalf("completed = %+v", p)
+	}
+	if evs[0].CausedBy != "call_1" {
+		t.Fatalf("caused_by = %q", evs[0].CausedBy)
+	}
+	// The entry is consumed: a long session must not accumulate one string per
+	// tool call.
+	if len(names) != 0 {
+		t.Fatalf("tool name table kept %d entries", len(names))
+	}
+
+	// Block-array content, and a failure the engine already decided.
+	failed := []byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_2","is_error":true,"content":[{"type":"text","text":"exit 1"},{"type":"image","source":{}}]}]}}`)
+	evs = convert(failed, func(string) {}, "2.1.318", capabilities, names)
+	p, _ = protocol.PayloadAs[protocol.ToolCallPayload](evs[0])
+	if p.Status != protocol.ToolCallFailed || p.Error != "exit 1\n[image]" || p.Result != "" {
+		t.Fatalf("failed = %+v", p)
+	}
+}
+
+// Thinking blocks are the model's reasoning, not its answer.
+func TestThinkingBlocksAreThoughtDeltas(t *testing.T) {
+	raw := []byte(`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"considering the file"}]}}`)
+	evs := convert(raw, func(string) {}, "2.1.318", capabilities, nil)
+	if len(evs) != 1 || evs[0].Type != protocol.EventThoughtDelta {
+		t.Fatalf("events = %+v", evs)
+	}
+	p, _ := protocol.PayloadAs[protocol.TextDeltaPayload](evs[0])
+	if p.Delta != "considering the file" {
+		t.Fatalf("delta = %q", p.Delta)
+	}
+}
+
+// The recorded frames of one full turn, pushed through the converter in wire
+// order and then through the shared assertions. This is the Claude-shaped
+// version of "the run performed an action and paid for it": tool_use →
+// tool_result → result(usage), with the names an approval rule can match.
+func TestRecordedTurnSatisfiesTheConformanceChecks(t *testing.T) {
+	names := map[string]string{}
+	frames := []string{
+		`{"type":"system","subtype":"init","session_id":"s-1","model":"MiniMax-M3"}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"look first"},{"type":"tool_use","id":"call_1","name":"mcp__lipstick__ws__fs_read","input":{"path":"a.txt"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"pong","is_error":false}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"it says pong"}]}}`,
+		`{"type":"result","subtype":"success","session_id":"s-1","usage":{"input_tokens":11648,"output_tokens":283,"cache_read_input_tokens":11008,"cache_creation_input_tokens":0},"total_cost_usd":0.0708}`,
+	}
+	var events []protocol.Event
+	for _, f := range frames {
+		events = append(events, convert(json.RawMessage(f), func(string) {}, "2.1.318", capabilities, names)...)
+	}
+
+	conformance.CheckRunStream(t, events)
+	conformance.ToolActivity(t, events)
+
+	// And the specific Claude-only rule: the tool name is the one policy uses.
+	for _, ev := range events {
+		if ev.Type != protocol.EventToolCall {
+			continue
+		}
+		p, _ := protocol.PayloadAs[protocol.ToolCallPayload](ev)
+		if p.Name != "ws__fs_read" {
+			t.Fatalf("tool name = %q, want the canonical name", p.Name)
 		}
 	}
 }

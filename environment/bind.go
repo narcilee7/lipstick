@@ -62,6 +62,9 @@ func (b *Binding) bind(ctx context.Context, session Session) error {
 			Env:       src.Env,
 			Endpoint:  src.Endpoint,
 			Headers:   src.Headers,
+			// Per-request resolution: an OAuth token that expires mid-session is
+			// refreshed by the credential store, not by reconnecting.
+			HeadersFunc: src.HeadersFunc,
 		})
 		if err != nil {
 			return fmt.Errorf("environment: connect tool source %q: %w", src.Name, err)

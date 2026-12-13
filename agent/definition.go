@@ -102,6 +102,13 @@ type Definition struct {
 	// Environments are additional capability sources (browser, SSH, MCP,
 	// computer use). The workspace itself is always available.
 	Environments []Environment `yaml:"environments,omitempty" json:"environments,omitempty"`
+	// Connectors are systems the agent is signed into. Each one names a
+	// secret and an MCP server; its tools join the same registry under the
+	// connector's name (ADR-0038).
+	Connectors []Connector `yaml:"connectors,omitempty" json:"connectors,omitempty"`
+	// Budget is the spend brake. Zero values mean no limit. lipstick does
+	// not bill; reaching a limit stops the run and says so.
+	Budget *Budget `yaml:"budget,omitempty" json:"budget,omitempty"`
 
 	// Dir is where the definition was loaded from. Not serialized: it is
 	// provenance, and it is what resources/ and the binder read.
@@ -143,6 +150,14 @@ func (d Definition) Validate() error {
 	}
 	if err := ValidateEnvironments(d.Environments); err != nil {
 		return fmt.Errorf("agent: %w", err)
+	}
+	if err := validateConnectors(d.Connectors, d.Environments); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
+	if d.Budget != nil {
+		if d.Budget.SessionTokens < 0 || d.Budget.DailyTokens < 0 {
+			return errors.New("agent: budget limits must not be negative")
+		}
 	}
 	if d.ApprovalPolicy != nil {
 		for _, p := range append(append([]string{}, d.ApprovalPolicy.Allow...), d.ApprovalPolicy.Deny...) {
@@ -195,6 +210,14 @@ func (d Definition) Digest() string {
 		if data, err := json.Marshal(d.Environments); err == nil {
 			fmt.Fprintf(h, "environments:%s\n", data)
 		}
+	}
+	if len(d.Connectors) > 0 {
+		if data, err := json.Marshal(d.Connectors); err == nil {
+			fmt.Fprintf(h, "connectors:%s\n", data)
+		}
+	}
+	if d.Budget != nil {
+		fmt.Fprintf(h, "budget:session=%d,daily=%d\n", d.Budget.SessionTokens, d.Budget.DailyTokens)
 	}
 	if d.ApprovalPolicy != nil {
 		if data, err := json.Marshal(d.ApprovalPolicy); err == nil {

@@ -28,6 +28,7 @@ import (
 	"github.com/lipstick-dev/lipstick/channel"
 	"github.com/lipstick-dev/lipstick/gateway/edge"
 	"github.com/lipstick-dev/lipstick/protocol"
+	"github.com/lipstick-dev/lipstick/redact"
 	"github.com/lipstick-dev/lipstick/storage"
 )
 
@@ -96,6 +97,9 @@ type Config struct {
 	Auditor edge.Auditor
 	// Events is the durable event log.
 	Events storage.EventLog
+	// Redactor removes known secret values from audit entries before they are
+	// persisted. Nil means audit detail is stored as-is.
+	Redactor *redact.Redactor
 	// Outbox holds messages for channels that cannot push. Nil installs a
 	// MemoryOutbox.
 	Outbox Outbox
@@ -113,6 +117,15 @@ type Config struct {
 	ApprovalTimeout time.Duration
 	// Now is injectable time. Default time.Now.
 	Now func() time.Time
+	// Memory is the owner's control of long-term memory. Nil leaves the
+	// memory commands unrecognized, so they fall through to the agent.
+	Memory Memory
+	// Phase reports a live session as "working" or "idle". Nil means idle.
+	// A session with a pending approval is "blocked" regardless.
+	Phase func(sessionID string) string
+	// Handoff delivers a note to another named instance. Nil leaves the
+	// command unrecognized.
+	Handoff func(ctx context.Context, name, note string) error
 }
 
 // Service is the gateway. Register every channel, then Serve.
@@ -145,7 +158,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Outbox = NewMemoryOutbox(0)
 	}
 	if cfg.Auditor == nil && cfg.Events != nil {
-		cfg.Auditor = edge.NewEventLogAuditor(cfg.Events, "gateway")
+		cfg.Auditor = edge.NewEventLogAuditor(cfg.Events, "gateway", edge.WithRedactor(cfg.Redactor))
 	}
 	if cfg.Router == nil {
 		cfg.Router = NewRouter(cfg.Registry, WithClock(cfg.Now), WithModelResolver(cfg.Models))
@@ -329,6 +342,12 @@ func (s *Service) rejectInbound(ctx context.Context, in channel.Inbound, err err
 // handleOwnerCommand processes "pair <code>" / "deny <code>" from a text-only
 // owner channel.
 func (s *Service) handleOwnerCommand(ctx context.Context, in channel.Inbound, _ edge.Principal) (bool, error) {
+	if handled, merr := s.handleMemoryCommand(ctx, in); handled {
+		return true, merr
+	}
+	if handled, serr := s.handleStatusCommand(ctx, in); handled {
+		return true, serr
+	}
 	if s.cfg.Guard == nil {
 		return false, nil
 	}
@@ -478,6 +497,41 @@ func (s *Service) DispatchEvent(ctx context.Context, sessionID string, ev protoc
 // scheduler calls it on a tick; tests call it directly.
 func (s *Service) SweepApprovals(ctx context.Context) int {
 	return s.approvals.Sweep(ctx)
+}
+
+// NotifyPrincipal pushes text to every handle bound to a principal.
+//
+// Background work uses this to speak first: there is no inbound turn to
+// answer. Each handle is addressed as a DM (a terminal binding stays a
+// terminal surface). A channel that cannot push queues the message; one
+// that can is delivered immediately. An unknown principal is silence, not
+// an error — there is simply no one to tell.
+func (s *Service) NotifyPrincipal(ctx context.Context, principalID, text string) error {
+	text = strings.TrimSpace(text)
+	if s == nil || principalID == "" || text == "" {
+		return nil
+	}
+	ids, err := s.cfg.Registry.Identities().ListByIdentity(ctx, principalID)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, id := range ids {
+		surface := channel.Surface{Kind: channel.SurfaceDM, ID: id.UserID}
+		if id.Channel == channel.NameTerminal {
+			surface.Kind = channel.SurfaceTerminal
+		}
+		addr := routeAddress{
+			sessionKey: SessionKey(s.cfg.AgentInstanceID, id.Channel, surface),
+			channel:    id.Channel,
+			user:       id.UserID,
+			surface:    surface,
+		}
+		if _, err := s.sendTo(ctx, addr, textOutbound(addr, text)); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // PendingApprovals reports how many approvals await a human.

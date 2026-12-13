@@ -80,3 +80,11 @@ stdio 桥等待 **socket → stdout** 方向结束，而不是任一方向先结
 - `context` 之外的第二个智能可达面（工具）进入主链路；每轮上下文（ADR-0011）与工具面现在共享同一套 run 生命周期。
 - 工具面测试覆盖到协议级：测试用真实 MCP SDK 客户端经 Unix socket 列出并调用 `ws__fs_write`，再断言文件真的落在工作区。
 - 待办：Codex/Pi 的 MCP 配置适配器（需要真实配置契约与 transcript 验证）；definition 层的 `tools/` 资源加载；daemon 共享 ingress。
+
+## 修正：引擎侧的 MCP 工具名不是我们的工具名（2026-12-12）
+
+工具面把 lipstick 的工具交给一个叫 `lipstick` 的 MCP server，于是 Claude Code 那边看到的是 `mcp__lipstick__ws__fs_read`、`mcp__lipstick__github__create_issue`——这是引擎的命名法，不是这张目录的。审批规则、审计、连接器前缀写的是 `ws__fs_read` / `github__create_issue`。
+
+因此 Claude 驱动在把 `tool_use` 映射成 `tool_call` 时**归一化**名字：只剥掉 `mcp__lipstick__` 前缀。用户自己在引擎里配的其他 MCP server（`mcp__web-reader__webReader`）保留原名，因为把它当成我们的工具，会让一条审批规则看起来覆盖了它其实没覆盖的动作。这条有测试（`TestToolNamesAreCanonical`）。
+
+同一类修正：`tool_result` 的 `is_error` 必须映射成 `tool_call` failed（否则回放把失败显示成成功），结果取文本而不是把 content 再 marshal 成 JSON（否则日志里是带引号的 `"       4 /tmp/x"`）。

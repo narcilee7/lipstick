@@ -90,6 +90,18 @@ func (b *approvalBook) len() int {
 	return len(b.byID)
 }
 
+func (b *approvalBook) blockedSessions() map[string]bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make(map[string]bool)
+	for _, p := range b.byID {
+		if p.sessionID != "" {
+			out[p.sessionID] = true
+		}
+	}
+	return out
+}
+
 // Sweep auto-decides approvals past their deadline and reports how many were
 // settled that way.
 func (b *approvalBook) Sweep(ctx context.Context) int {

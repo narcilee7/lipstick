@@ -66,7 +66,7 @@ func TestUnknownRuntime(t *testing.T) {
 	}
 }
 
-func TestAllowlistIsRefused(t *testing.T) {
+func TestAllowlistStartsEgressProxy(t *testing.T) {
 	if !imagePresent(t, testImage()) {
 		t.Skip("test image not present")
 	}
@@ -76,13 +76,18 @@ func TestAllowlistIsRefused(t *testing.T) {
 	}
 	defer func() { _ = b.Close(context.Background()) }()
 
-	_, err = b.Wrap(context.Background(), sandbox.Policy{
+	wrapped, err := b.Wrap(context.Background(), sandbox.Policy{
 		Filesystem: sandbox.FilesystemWorkspaceWrite,
 		Network:    sandbox.NetworkAllowlist,
-		Allowlist:  []string{"localhost:8080"},
+		Allowlist:  []string{"example.com:443"},
 	}, t.TempDir(), sandbox.Command{Path: "sh", Args: []string{"-c", "true"}})
-	if !errors.Is(err, sandbox.ErrUnsupported) {
-		t.Fatalf("err = %v, want ErrUnsupported", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wrapped.Cleanup()
+	joined := strings.Join(wrapped.Cmd.Args, " ")
+	if !strings.Contains(joined, "HTTP_PROXY=") || !strings.Contains(joined, "host.docker.internal") {
+		t.Fatalf("container was not pointed at the egress proxy:\n%s", joined)
 	}
 }
 

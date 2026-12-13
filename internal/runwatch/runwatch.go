@@ -135,12 +135,21 @@ func (h *Handle) forward(ev protocol.Event, exited <-chan struct{}) bool {
 		// The process may exit while a final event is in flight. Abandoning
 		// the event here loses the last message of a fast run (a real flake:
 		// the turn completed but the answer vanished), so deliver it best-
-		// effort before reporting the stream ended.
+		// effort — and then drain, because "the process exited" does not mean
+		// "the subscription is empty": turn_completed is often published in the
+		// same breath as the exit and is still sitting in the channel. Judging
+		// that a lost stream turned a finished run into a reported failure.
 		select {
 		case h.events <- ev:
 		default:
 		}
-		h.finish(harness.RunResult{}, ErrStreamEnded, false)
+		// The event in hand may be the completion itself: the process exited
+		// just after publishing its last frame, which is how a fast run looks.
+		if ev.Type == protocol.EventTurnCompleted || h.drainGrace(defaultExitGrace) {
+			h.finish(harness.RunResult{StopReason: "stop"}, nil, true)
+		} else {
+			h.finish(harness.RunResult{}, ErrStreamEnded, false)
+		}
 		return false
 	}
 }

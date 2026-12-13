@@ -9,7 +9,7 @@ import (
 )
 
 func TestEventLog(t *testing.T) {
-	conformance.RunEventLogSuite(t, func() storage.EventLog {
-		return mem.NewEventLog()
-	})
+	newLog := func() storage.EventLog { return mem.NewEventLog() }
+	conformance.RunEventLogSuite(t, newLog)
+	conformance.RunEventLogDeleteSuite(t, newLog)
 }

@@ -60,3 +60,12 @@ func (l *EventLog) Latest(_ context.Context, sessionID string) (int64, error) {
 	defer l.mu.Unlock()
 	return l.next[sessionID], nil
 }
+
+func (l *EventLog) DeleteSession(_ context.Context, sessionID string) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := len(l.events[sessionID])
+	delete(l.events, sessionID)
+	delete(l.next, sessionID)
+	return n, nil
+}

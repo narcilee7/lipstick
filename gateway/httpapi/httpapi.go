@@ -46,6 +46,14 @@ type Config struct {
 	Addr string
 	// Heartbeat is the SSE keepalive interval. Default 15s.
 	Heartbeat time.Duration
+	// Memory is the owner's control of long-term memory. Nil answers the
+	// memory routes with 404.
+	Memory gateway.Memory
+	// Status is the owner's view of working, blocked, and idle. Nil answers
+	// the status routes with 404.
+	Status func(context.Context) (gateway.Activity, error)
+	// Agents lists the named instances this process is hosting.
+	Agents []string
 }
 
 // Server serves the HTTP face.
@@ -73,10 +81,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /{$}", s.console)
+	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("GET /api/agents", s.agents)
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/events", s.events)
 	mux.HandleFunc("POST /api/sessions/{id}/messages", s.message)
 	mux.HandleFunc("POST /api/sessions/{id}/approvals/{approvalID}", s.approval)
+	mux.HandleFunc("GET /api/memory", s.getMemory)
+	mux.HandleFunc("PUT /api/memory", s.putMemory)
+	mux.HandleFunc("POST /api/memory/forget", s.forgetMemory)
 	return s.guard(mux)
 }
 
@@ -208,7 +222,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		if ev.Seq != nil {
 			last = *ev.Seq
 		}
-		if err := writeSSE(w, ev); err != nil {
+		if writeErr := writeSSE(w, ev); writeErr != nil {
 			return
 		}
 	}
@@ -299,13 +313,139 @@ func (s *Server) approval(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) console(w http.ResponseWriter, r *http.Request) {
+	phase, sessions := "unknown", ""
+	if s.cfg.Status != nil {
+		act, err := s.cfg.Status(r.Context())
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		phase = act.Phase
+		for _, sess := range act.Sessions {
+			sessions += "<li>" + htmlEscape(sess.ID) + ": " + htmlEscape(sess.Phase) + "</li>"
+		}
+	}
+	agents := "none"
+	if len(s.cfg.Agents) > 0 {
+		agents = htmlEscape(strings.Join(s.cfg.Agents, ", "))
+	}
+	if sessions == "" {
+		sessions = "<li>no sessions</li>"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<meta charset="utf-8">
+<title>lipstick</title>
+<h1>lipstick</h1>
+<p>phase: %s</p>
+<p>agents: %s</p>
+<ul>%s</ul>
+`, htmlEscape(phase), agents, sessions)
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Status == nil {
+		writeError(w, http.StatusNotFound, "status is not configured")
+		return
+	}
+	act, err := s.cfg.Status(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, act)
+}
+
+func (s *Server) agents(w http.ResponseWriter, _ *http.Request) {
+	names := s.cfg.Agents
+	if names == nil {
+		names = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": names})
+}
+
+func htmlEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
+}
+
+func (s *Server) getMemory(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Memory == nil {
+		writeError(w, http.StatusNotFound, "memory is not configured")
+		return
+	}
+	text, err := s.cfg.Memory.Read(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+}
+
+func (s *Server) putMemory(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Memory == nil {
+		writeError(w, http.StatusNotFound, "memory is not configured")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	text := string(body)
+	if strings.Contains(r.Header.Get("Content-Type"), "json") {
+		var doc struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(body, &doc); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		text = doc.Text
+	}
+	if strings.TrimSpace(text) == "" {
+		writeError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if err := s.cfg.Memory.Correct(r.Context(), text); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) forgetMemory(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Memory == nil {
+		writeError(w, http.StatusNotFound, "memory is not configured")
+		return
+	}
+	var body struct {
+		Contains string `json:"contains"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Contains) == "" {
+		writeError(w, http.StatusBadRequest, "contains is required")
+		return
+	}
+	n, err := s.cfg.Memory.Forget(r.Context(), body.Contains)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"forgotten": n})
+}
+
 func writeSSE(w io.Writer, ev protocol.Event) error {
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "event: %s\n", ev.Type); err != nil {
-		return err
+	if _, writeErr := fmt.Fprintf(w, "event: %s\n", ev.Type); writeErr != nil {
+		return writeErr
 	}
 	_, err = fmt.Fprintf(w, "data: %s\n\n", data)
 	return err
