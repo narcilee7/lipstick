@@ -18,6 +18,23 @@ import (
 	memvector "github.com/lipstick-dev/lipstick/memory/vector"
 )
 
+// The daily log's name depends on the day. This suite used to hardcode
+// "2026-12-12" — the day it was written — so it passed exactly once and failed
+// at the first midnight, which is how the hardcoding was found. Everything that
+// must match what the store actually wrote goes through today/yesterday now;
+// the literals that remain are path-validation fixtures, where the date is
+// arbitrary data rather than an expectation.
+var (
+	// Tests that pass an explicit Entry.At write to that day, so their
+	// expectations come from the same helper: fixedRel is what fixedTime()
+	// names, whatever the calendar says.
+	fixedRel, fixedQuarantine = memory.DatedPaths(fixedTime())
+	// Tests that let the store use "now" get today's file.
+	todayRel, todayQuarantine = memory.DatedPaths(time.Now())
+	yesterdayRel, _           = memory.DatedPaths(fixedTime().AddDate(0, 0, -1))
+	todayName                 = filepath.Base(todayRel)
+)
+
 func openStore(t *testing.T, opts ...memory.Option) *memory.Store {
 	t.Helper()
 	s, err := memory.Open(filepath.Join(t.TempDir(), "scope"), opts...)
@@ -69,7 +86,7 @@ func TestAppendDailyAndCurate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rel != "memory/2026-12-12.md" {
+	if rel != fixedRel {
 		t.Fatalf("daily path = %q", rel)
 	}
 	data, err := s.ReadFile(ctx, rel)
@@ -81,7 +98,7 @@ func TestAppendDailyAndCurate(t *testing.T) {
 			t.Fatalf("daily log missing %q:\n%s", want, data)
 		}
 	}
-	if got := perm(t, filepath.Join(s.Root(), "memory", "2026-12-12.md")); got != memory.FileMode {
+	if got := perm(t, filepath.Join(s.Root(), "memory", filepath.Base(fixedRel))); got != memory.FileMode {
 		t.Fatalf("daily mode = %o, want %o", got, memory.FileMode)
 	}
 
@@ -117,7 +134,7 @@ func TestFlushWritesDailyLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rel != "memory/2026-12-12.md" {
+	if rel != fixedRel {
 		t.Fatalf("flush path = %q", rel)
 	}
 	data, err := s.ReadFile(ctx, rel)
@@ -141,7 +158,7 @@ func TestUntrustedContentIsQuarantined(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rel != "memory/.quarantine/2026-12-12.md" {
+	if rel != fixedQuarantine {
 		t.Fatalf("external daily path = %q", rel)
 	}
 	inj, err := s.Injection(ctx, memory.InjectionOptions{Now: at})
@@ -188,7 +205,7 @@ func TestAuthorizerDeniesWrites(t *testing.T) {
 	if _, err := s.AppendDaily(ctx, memory.Entry{At: fixedTime(), Text: "secret"}); !errors.Is(err, memory.ErrDenied) {
 		t.Fatalf("append denied = %v, want ErrDenied", err)
 	}
-	if seen.Op != memory.OpAppendDaily || seen.Path != "memory/2026-12-12.md" || !strings.Contains(string(seen.Content), "secret") {
+	if seen.Op != memory.OpAppendDaily || seen.Path != fixedRel || !strings.Contains(string(seen.Content), "secret") {
 		t.Fatalf("authorizer saw %+v", seen)
 	}
 	if err := s.Curate(ctx, []byte("nope"), memory.Provenance{}); !errors.Is(err, memory.ErrDenied) {
@@ -197,7 +214,7 @@ func TestAuthorizerDeniesWrites(t *testing.T) {
 	if err := s.Erase(ctx); !errors.Is(err, memory.ErrDenied) {
 		t.Fatalf("erase denied = %v, want ErrDenied", err)
 	}
-	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
+	if _, err := s.ReadFile(ctx, fixedRel); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("denied write left a file: %v", err)
 	}
 	if _, err := s.ReadCurated(ctx); !errors.Is(err, memory.ErrNotFound) {
@@ -213,7 +230,7 @@ func TestPathValidation(t *testing.T) {
 		"../x",
 		"/etc/passwd",
 		"memory/../../x",
-		`memory\2026-12-12.md`,
+		`memory\2026-12-13.md`, // a Windows path: refused as malformed, the date is arbitrary
 		"memory/2026-13-99.md",
 		"memory/sub/2026-12-12.md",
 		"OTHER.md",
@@ -224,7 +241,7 @@ func TestPathValidation(t *testing.T) {
 			t.Fatalf("ReadFile(%q) = %v, want ErrInvalidPath", rel, err)
 		}
 	}
-	for _, rel := range []string{memory.CuratedFile, "memory/2026-12-12.md", "memory/.quarantine/2026-12-12.md"} {
+	for _, rel := range []string{memory.CuratedFile, todayRel, todayQuarantine} {
 		if _, err := s.ReadFile(ctx, rel); !errors.Is(err, memory.ErrNotFound) {
 			t.Fatalf("ReadFile(%q) = %v, want ErrNotFound", rel, err)
 		}
@@ -307,7 +324,7 @@ func TestConcurrentAppendsDoNotLoseEntries(t *testing.T) {
 	for err := range errs {
 		t.Fatal(err)
 	}
-	data, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	data, err := s.ReadFile(ctx, fixedRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +362,7 @@ func TestInjectionWindowAndBudget(t *testing.T) {
 	if strings.Contains(inj.Text, "<!-- mem-id:") {
 		t.Fatalf("injection leaked ledger IDs:\n%s", inj.Text)
 	}
-	wantFiles := []string{memory.CuratedFile, "memory/2026-12-11.md", "memory/2026-12-12.md"}
+	wantFiles := []string{memory.CuratedFile, yesterdayRel, fixedRel}
 	if len(inj.Files) != len(wantFiles) {
 		t.Fatalf("files = %v, want %v", inj.Files, wantFiles)
 	}
@@ -391,7 +408,7 @@ func TestSearchRanksAndLimits(t *testing.T) {
 	if len(hits) != 2 {
 		t.Fatalf("hits = %+v", hits)
 	}
-	if hits[0].Path != "memory/2026-12-12.md" || hits[0].Score != 2 {
+	if hits[0].Path != fixedRel || hits[0].Score != 2 {
 		t.Fatalf("top hit = %+v, want daily log with score 2", hits[0])
 	}
 	limited, err := s.Search(ctx, "alpha", memory.SearchOptions{Limit: 1})
@@ -432,7 +449,7 @@ func TestEraseCascades(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatalf("list after erase = %v", list)
 	}
-	for _, rel := range []string{memory.CuratedFile, "memory/2026-12-12.md", "memory/.quarantine/2026-12-12.md"} {
+	for _, rel := range []string{memory.CuratedFile, fixedRel, fixedQuarantine} {
 		if _, err := s.ReadFile(ctx, rel); !errors.Is(err, memory.ErrNotFound) {
 			t.Fatalf("ReadFile(%q) after erase = %v", rel, err)
 		}
@@ -459,7 +476,7 @@ func TestMaterializeAndCapture(t *testing.T) {
 	if got := perm(t, filepath.Join(ws, memory.CuratedFile)); got != memory.FileMode {
 		t.Fatalf("workspace curated mode = %o", got)
 	}
-	if got := perm(t, filepath.Join(ws, "memory", "2026-12-12.md")); got != memory.FileMode {
+	if got := perm(t, filepath.Join(ws, "memory", filepath.Base(fixedRel))); got != memory.FileMode {
 		t.Fatalf("workspace daily mode = %o", got)
 	}
 	if err := os.WriteFile(filepath.Join(ws, memory.CuratedFile), []byte("# Memory\n- edited\n"), memory.FileMode); err != nil {
@@ -482,7 +499,7 @@ func TestMaterializeAndCapture(t *testing.T) {
 	if len(result.Written) != 2 || result.Written[0] != memory.CuratedFile || result.Written[1] != "memory/2026-12-13.md" {
 		t.Fatalf("capture written = %v", result.Written)
 	}
-	if len(result.Unchanged) != 1 || result.Unchanged[0] != "memory/2026-12-12.md" {
+	if len(result.Unchanged) != 1 || result.Unchanged[0] != fixedRel {
 		t.Fatalf("capture unchanged = %v", result.Unchanged)
 	}
 	curated, err := s.ReadCurated(ctx)
@@ -680,7 +697,7 @@ func TestDreamStructuredFactsAndPack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) != 1 || hits[0].Path != "memory/2026-12-12.md" {
+	if len(hits) != 1 || hits[0].Path != fixedRel {
 		t.Fatalf("fact search = %+v", hits)
 	}
 	if _, err := s.Forget(ctx, memory.Filter{Entity: "location"}); err != nil {
@@ -790,7 +807,7 @@ func TestGraphLineageAndTimeline(t *testing.T) {
 	if !sawDaily || !sawSummary {
 		t.Fatalf("lineage = %+v, want daily+summary", lineage)
 	}
-	pathRecords := g.Path("memory/2026-12-12.md", time.Time{})
+	pathRecords := g.Path(fixedRel, time.Time{})
 	if len(pathRecords) < 3 {
 		t.Fatalf("path records = %+v, want daily+summary+fact", pathRecords)
 	}
@@ -858,14 +875,14 @@ func TestMemoryTools(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("write = %+v, %v", res, err)
 	}
-	if !strings.Contains(res.Content[0].Text, "memory/2026-12-12.md") {
-		t.Fatalf("write result = %q", res.Content[0].Text)
+	if !strings.Contains(res.Content[0].Text, todayRel) {
+		t.Fatalf("write result = %q (the tool takes no timestamp: this is today's file)", res.Content[0].Text)
 	}
 	res, err = reg.Call(ctx, memory.ToolSearch, json.RawMessage(`{"query":"tea"}`))
 	if err != nil || res.IsError || !strings.Contains(res.Content[0].Text, "likes tea") {
 		t.Fatalf("search = %+v, %v", res, err)
 	}
-	res, err = reg.Call(ctx, memory.ToolGet, json.RawMessage(`{"path":"memory/2026-12-12.md"}`))
+	res, err = reg.Call(ctx, memory.ToolGet, json.RawMessage(fmt.Sprintf(`{"path":%q}`, todayRel)))
 	if err != nil || res.IsError || !strings.Contains(res.Content[0].Text, "likes tea") {
 		t.Fatalf("get = %+v, %v", res, err)
 	}
@@ -888,7 +905,7 @@ func TestMemoryTools(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err = reg.Call(ctx, memory.ToolGet, json.RawMessage(`{"path":"memory/.quarantine/2026-12-12.md"}`))
+	res, err = reg.Call(ctx, memory.ToolGet, json.RawMessage(fmt.Sprintf(`{"path":%q}`, fixedQuarantine)))
 	if err != nil || !res.IsError {
 		t.Fatalf("quarantine get = %+v, %v, want tool error", res, err)
 	}
@@ -930,7 +947,7 @@ func TestMemoryToolsRespectPolicy(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("policy-denied tool write = %+v, want in-band error", res)
 	}
-	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
+	if _, err := s.ReadFile(ctx, todayRel); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("policy-denied tool write persisted: %v", err)
 	}
 }
@@ -944,7 +961,7 @@ func TestLegacyImportPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyDaily := "### 09:00:00 · user · legacy\nlegacy daily fact\n\n"
-	if err := os.WriteFile(filepath.Join(root, "memory", "2026-12-12.md"), []byte(legacyDaily), memory.FileMode); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "memory", filepath.Base(fixedRel)), []byte(legacyDaily), memory.FileMode); err != nil {
 		t.Fatal(err)
 	}
 	s, err := memory.Open(root)
@@ -961,7 +978,7 @@ func TestLegacyImportPreserved(t *testing.T) {
 	if _, err := s.AppendDaily(context.Background(), memory.Entry{At: fixedTime(), Text: "new fact"}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := s.ReadFile(context.Background(), "memory/2026-12-12.md")
+	data, err := s.ReadFile(context.Background(), fixedRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1079,7 +1096,7 @@ func TestForgetRedactsAndRemovesViews(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("forgot %d records, want 1", n)
 	}
-	data, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	data, err := s.ReadFile(ctx, fixedRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1130,7 +1147,7 @@ func TestForgetByContentRedactsGroup(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("forgot %d, want 2", n)
 	}
-	data, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	data, err := s.ReadFile(ctx, fixedRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1153,7 +1170,7 @@ func TestWithholdRelease(t *testing.T) {
 	if _, err := s.Withhold(ctx, memory.Filter{IDs: []string{id}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
+	if _, err := s.ReadFile(ctx, fixedRel); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("withheld view = %v, want ErrNotFound", err)
 	}
 	hits, err := s.Search(ctx, "private", memory.SearchOptions{})
@@ -1167,7 +1184,7 @@ func TestWithholdRelease(t *testing.T) {
 	if err := s.Materialize(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(ws, "memory", "2026-12-12.md")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(ws, "memory", filepath.Base(fixedRel))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("withheld record materialized: %v", err)
 	}
 	inj, err := s.Injection(ctx, memory.InjectionOptions{Now: fixedTime()})
@@ -1236,7 +1253,7 @@ func TestCapturePreservesHistoryAndSupersede(t *testing.T) {
 	if err := s.Materialize(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(ws, "memory", "2026-12-12.md")
+	path := filepath.Join(ws, "memory", filepath.Base(fixedRel))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1249,7 +1266,7 @@ func TestCapturePreservesHistoryAndSupersede(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	history, err := s.HistoryForPath(ctx, "memory/2026-12-12.md")
+	history, err := s.HistoryForPath(ctx, fixedRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1274,7 +1291,7 @@ func TestCapturePreservesHistoryAndSupersede(t *testing.T) {
 	if latest.Status != memory.StatusActive || len(latest.Supersedes) != 1 || latest.Supersedes[0] != old.ID {
 		t.Fatalf("latest = %+v", latest)
 	}
-	curated, err := s.ReadFile(ctx, "memory/2026-12-12.md")
+	curated, err := s.ReadFile(ctx, fixedRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1407,7 +1424,7 @@ func TestControlHonorsAuthorizer(t *testing.T) {
 	if _, err := s.Purge(ctx, memory.Filter{IDs: []string{id}}); !errors.Is(err, memory.ErrDenied) {
 		t.Fatalf("denied purge = %v, want ErrDenied", err)
 	}
-	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); err != nil {
+	if _, err := s.ReadFile(ctx, fixedRel); err != nil {
 		t.Fatalf("denied control removed the view: %v", err)
 	}
 }
@@ -1440,7 +1457,7 @@ func TestCaptureDoesNotResurrectForgotten(t *testing.T) {
 	if _, err := s.Capture(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ReadFile(ctx, "memory/2026-12-12.md"); !errors.Is(err, memory.ErrNotFound) {
+	if _, err := s.ReadFile(ctx, fixedRel); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("capture resurrected forgotten daily: %v", err)
 	}
 	if _, err := s.ReadCurated(ctx); !errors.Is(err, memory.ErrNotFound) {
